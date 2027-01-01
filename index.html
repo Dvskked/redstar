@@ -8,6 +8,70 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
+  <!-- Splash / pantalla de carga cinem?tica -->
+  <div id="splash-screen" class="splash-screen" aria-label="Cargando Red Star" role="status">
+    <div class="splash-bg" aria-hidden="true">
+      <canvas id="splash-particles" class="splash-particles"></canvas>
+      <div class="splash-vignette"></div>
+      <div class="splash-noise"></div>
+      <div class="splash-scanlines"></div>
+    </div>
+    <div class="splash-center">
+      <div class="splash-kicker">DIB // SISTEMA DE INVESTIGACI?N</div>
+      <div class="splash-logo" aria-label="Red Star">
+        <svg class="splash-logo-svg" viewBox="0 0 220 220" width="180" height="180" role="img" aria-hidden="true">
+          <defs>
+            <radialGradient id="splashGlow" cx="50%" cy="50%" r="50%">
+              <stop offset="0%" stop-color="#ff5a5a" stop-opacity="0.55"/>
+              <stop offset="100%" stop-color="#ff5a5a" stop-opacity="0"/>
+            </radialGradient>
+            <filter id="splashBlur">
+              <feGaussianBlur stdDeviation="2.5" result="blur"/>
+              <feMerge>
+                <feMergeNode in="blur"/>
+                <feMergeNode in="SourceGraphic"/>
+              </feMerge>
+            </filter>
+          </defs>
+          <circle cx="110" cy="110" r="96" fill="url(#splashGlow)" class="splash-glow-pulse"/>
+          <circle cx="110" cy="110" r="78" fill="none" stroke="rgba(111,231,255,0.22)" stroke-width="1" class="splash-ring splash-ring-outer"/>
+          <circle cx="110" cy="110" r="62" fill="none" stroke="rgba(111,231,255,0.12)" stroke-width="1" stroke-dasharray="5 8" class="splash-ring splash-ring-inner"/>
+          <circle cx="110" cy="110" r="46" fill="none" stroke="rgba(211,90,90,0.18)" stroke-width="1"/>
+          <path class="splash-star-trace" d="M110 42 L121 88 L168 88 L130 116 L144 162 L110 134 L76 162 L90 116 L52 88 L99 88 Z"
+                fill="none" stroke="#ff6b6b" stroke-width="1.8" stroke-linejoin="round" filter="url(#splashBlur)"/>
+          <path class="splash-star-fill" d="M110 42 L121 88 L168 88 L130 116 L144 162 L110 134 L76 162 L90 116 L52 88 L99 88 Z"
+                fill="rgba(211,90,90,0.82)" stroke="#ff9a9a" stroke-width="0.8"/>
+          <circle cx="110" cy="110" r="4" fill="#ffe6e6" class="splash-core"/>
+          <line x1="20" y1="110" x2="52" y2="110" stroke="rgba(111,231,255,0.25)" stroke-width="1"/>
+          <line x1="168" y1="110" x2="200" y2="110" stroke="rgba(111,231,255,0.25)" stroke-width="1"/>
+          <line x1="110" y1="20" x2="110" y2="42" stroke="rgba(111,231,255,0.18)" stroke-width="1"/>
+          <line x1="110" y1="178" x2="110" y2="200" stroke="rgba(111,231,255,0.18)" stroke-width="1"/>
+        </svg>
+      </div>
+      <div class="splash-wordmark">
+        <div class="splash-title">RED <span class="splash-title-star">STAR</span></div>
+        <div class="splash-subtitle">DIB ? Departamento de Investigaci?n Bucaramanga</div>
+      </div>
+      <div class="splash-progress-wrap">
+        <div class="splash-progress-meta">
+          <span id="splash-status" class="splash-status">Inicializando sistemas...</span>
+          <span id="splash-percent" class="splash-percent">0%</span>
+        </div>
+        <div class="splash-progress-track" aria-hidden="true">
+          <div id="splash-progress-bar" class="splash-progress-bar" style="width:0%"></div>
+        </div>
+      </div>
+      <button id="splash-skip" class="splash-skip" type="button" aria-label="Saltar introducci?n">Saltar <span class="splash-skip-key">ENTER</span></button>
+    </div>
+    <div class="splash-foot">
+      <span>BUCARAMANGA, COLOMBIA</span>
+      <span class="splash-foot-sep">/</span>
+      <span>CASO ACTIVO</span>
+      <span class="splash-foot-sep">/</span>
+      <span id="splash-foot-build">BUILD v0.9</span>
+    </div>
+  </div>
+
   <!-- Contenedor a pantalla completa: el canvas se ajusta a su tamaño real × DPR -->
   <div id="game-container">
     <canvas id="game-canvas" aria-label="Lienzo del juego Red Star" role="img"></canvas>
