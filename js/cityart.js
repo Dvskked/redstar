@@ -7,6 +7,8 @@
 
   const patterns = {};
   let treeSprite = null;
+  let overviewCache = null;
+  let overviewKey = '';
 
   function rnd(seed) {
     const v = Math.sin(seed * 91.7 + 13.1) * 43758.5453;
@@ -137,22 +139,58 @@
       ctx.fill();
     },
 
-    /** Vista general (coordenadas del mundo) para minimapa y mapa grande. */
+    /** Variante izquierda de tag(), para rótulos de distrito anclados al borde izquierdo. */
+    tagLeft(ctx, text, x, y, color, size) {
+      const zoom = window.Engine.getZoom();
+      const px = (size || 12) / zoom;
+      ctx.save();
+      ctx.font = 'bold ' + px.toFixed(1) + 'px "Segoe UI", Arial, sans-serif';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      const w = ctx.measureText(text).width + px;
+      ctx.fillStyle = 'rgba(5,10,18,0.78)';
+      ctx.fillRect(x - px * 0.4, y - px * 0.8, w, px * 1.6);
+      ctx.fillStyle = color || '#eaf6ff';
+      ctx.fillText(text, x + px * 0.1, y + px * 0.05);
+      ctx.restore();
+    },
+
+    /** Vista general (coordenadas del mundo) para minimapa y mapa grande, cacheada. */
     drawOverview(ctx) {
       const city = window.MapManager.city;
-      ctx.fillStyle = '#17243a';
-      ctx.fillRect(0, 0, city.width, city.height);
-      const colors = { road: '#5a6c86', park: '#2a7a4e', campus: '#2f7a70', plaza: '#4a586e', stadium: '#2b9457' };
-      city.decorations.forEach((d) => {
-        if (!colors[d.type]) return;
-        ctx.fillStyle = colors[d.type];
-        ctx.fillRect(d.x, d.y, d.w, d.h);
-      });
-      city.obstacles.forEach((b) => {
-        if (b.type !== 'building') return;
-        ctx.fillStyle = b.kind === 'hospital' ? '#d9676b' : (b.color || (b.label ? '#8aa6cc' : '#31486a'));
-        ctx.fillRect(b.x, b.y, b.w, b.h);
-      });
+      const scale = 0.1;
+      const key = city.id + ':' + city.width + 'x' + city.height + ':' + city.decorations.length;
+      if (!overviewCache || overviewKey !== key) {
+        const c = document.createElement('canvas');
+        c.width = Math.max(1, Math.round(city.width * scale));
+        c.height = Math.max(1, Math.round(city.height * scale));
+        const g = c.getContext('2d');
+        g.scale(scale, scale);
+        g.fillStyle = '#17243a';
+        g.fillRect(0, 0, city.width, city.height);
+        const colors = { road: '#5a6c86', park: '#2a7a4e', campus: '#2f7a70', plaza: '#4a586e', stadium: '#2b9457', sidewalk: '#34435b' };
+        city.decorations.forEach((d) => {
+          if (d.type === 'elevated') {
+            g.save();
+            g.strokeStyle = '#7c8ea8';
+            g.lineWidth = d.width;
+            g.beginPath(); g.moveTo(d.x1, d.y1); g.lineTo(d.x2, d.y2); g.stroke();
+            g.restore();
+            return;
+          }
+          if (!colors[d.type]) return;
+          g.fillStyle = colors[d.type];
+          g.fillRect(d.x, d.y, d.w, d.h);
+        });
+        city.obstacles.forEach((b) => {
+          if (b.type !== 'building') return;
+          g.fillStyle = b.kind === 'hospital' ? '#d9676b' : (b.color || (b.label ? '#8aa6cc' : '#31486a'));
+          g.fillRect(b.x, b.y, b.w, b.h);
+        });
+        overviewCache = c;
+        overviewKey = key;
+      }
+      ctx.drawImage(overviewCache, 0, 0, city.width, city.height);
     }
   };
 
@@ -162,89 +200,326 @@
   const Traffic = {
     cars: [],
     time: 0,
+    _density: '',
 
     build() {
       const city = window.MapManager.city;
-      const { carreras, avenidas } = city.grid;
+      const grid = city.grid || {};
+      const carreras = grid.vertical || (Array.isArray(grid.carreras) && typeof grid.carreras[0] === 'number'
+        ? grid.carreras.map((x) => ({ x, width: 100, center: x + 50 })) : grid.carreras || []);
+      const avenidas = grid.horizontal || (Array.isArray(grid.avenidas) && typeof grid.avenidas[0] === 'number'
+        ? grid.avenidas.map((y) => ({ y, width: 110, center: y + 55 })) : grid.avenidas || []);
+      const elevated = grid.elevated || [];
+      const rand = (n) => {
+        const v = Math.sin(n * 12.9898 + 78.233) * 43758.5453;
+        return v - Math.floor(v);
+      };
       const colors = ['#c94f4f', '#d8b14a', '#4f86c9', '#c9d3de', '#4fae84', '#8a6fc4', '#e07a3f'];
       let n = 0;
-      const add = (axis, lane, dir, len, offset) => {
-        this.cars.push({ axis, lane, dir, len, pos: offset, speed: 90 + rnd(n + 5) * 60, color: colors[n % colors.length] });
+      const pickType = (seed) => {
+        const r = rand(seed * 13 + 7);
+        if (r < 0.16) return 'taxi';
+        if (r < 0.27) return 'moto';
+        if (r < 0.36) return 'metrolinea';
+        if (r < 0.46) return 'buseta';
+        return 'car';
+      };
+      const add = (axis, lane, dir, len, offset, extra) => {
+        const type = pickType(n + 3);
+        const size = {
+          car: { len: 64, wid: 32, speed: 95 + rand(n + 5) * 60 },
+          taxi: { len: 64, wid: 32, speed: 100 + rand(n + 5) * 65 },
+          moto: { len: 34, wid: 18, speed: 120 + rand(n + 5) * 75 },
+          buseta: { len: 96, wid: 34, speed: 70 + rand(n + 5) * 35 },
+          metrolinea: { len: 122, wid: 36, speed: 62 + rand(n + 5) * 30 }
+        }[type];
+        this.cars.push(Object.assign({
+          axis, lane, dir, len, pos: offset,
+          speed: size.speed,
+          type,
+          length: size.len,
+          width: size.wid,
+          color: type === 'taxi' ? '#f2c230' : (type === 'metrolinea' ? '#2ba57a' : (type === 'buseta' ? '#e3ebf2' : colors[n % colors.length])),
+          densitySlot: n,
+          crossingCooldown: 0
+        }, extra || {}));
         n++;
       };
-      avenidas.forEach((y, i) => {
-        for (let k = 0; k < 4; k++) {
-          add('h', y + 82, 1, city.width, (k * city.width) / 4 + i * 370);
-          add('h', y + 28, -1, city.width, (k * city.width) / 4 + i * 610 + 500);
+      // Mano derecha: carriles calculados desde el ancho real de cada eje
+      avenidas.forEach((r, i) => {
+        const w = r.width || 110;
+        const y0 = r.y != null ? r.y : r.center - w / 2;
+        for (let k = 0; k < 6; k++) {
+          add('h', y0 + w * 0.74, 1, city.width, (k * city.width) / 5 + i * 370);
+          add('h', y0 + w * 0.26, -1, city.width, (k * city.width) / 5 + i * 610 + 500);
         }
       });
-      carreras.forEach((x, i) => {
-        for (let k = 0; k < 3; k++) {
-          add('v', x + 25, 1, city.height, (k * city.height) / 3 + i * 290);
-          add('v', x + 75, -1, city.height, (k * city.height) / 3 + i * 530 + 400);
+      carreras.forEach((r, i) => {
+        const w = r.width || 100;
+        const x0 = r.x != null ? r.x : r.center - w / 2;
+        for (let k = 0; k < 5; k++) {
+          add('v', x0 + w * 0.26, 1, city.height, (k * city.height) / 4 + i * 290);
+          add('v', x0 + w * 0.74, -1, city.height, (k * city.height) / 4 + i * 530 + 400);
         }
       });
-      this.cars.forEach((c) => { c.pos %= c.len; });
+      // Corredores elevados (diagonales)
+      elevated.forEach((seg, si) => {
+        const L = Math.hypot(seg.x2 - seg.x1, seg.y2 - seg.y1);
+        const nx = -(seg.y2 - seg.y1) / L;
+        const ny = (seg.x2 - seg.x1) / L;
+        for (let k = 0; k < 5; k++) {
+          add('d', -seg.width * 0.24, 1, L, (k * L) / 5 + si * 220, { seg: si, nx, ny });
+          add('d', seg.width * 0.24, -1, L, (k * L) / 5 + si * 220 + 380, { seg: si, nx, ny });
+        }
+      });
+      this.cars.forEach((c) => { c.pos = (c.pos % c.len + c.len) % c.len; });
+    },
+
+    /** Posición y orientación en pantalla/mundo de un vehículo (ejes h, v y d). */
+    carPose(c) {
+      if (c.axis === 'd') {
+        const seg = (window.MapManager.city.grid.elevated || [])[c.seg];
+        const L = c.len;
+        const t = L ? c.pos / L : 0;
+        const baseAngle = Math.atan2(seg.y2 - seg.y1, seg.x2 - seg.x1);
+        return {
+          x: seg.x1 + (seg.x2 - seg.x1) * t + c.nx * c.lane,
+          y: seg.y1 + (seg.y2 - seg.y1) * t + c.ny * c.lane,
+          angle: baseAngle + (c.dir > 0 ? 0 : Math.PI)
+        };
+      }
+      return {
+        x: c.axis === 'h' ? c.pos : c.lane,
+        y: c.axis === 'h' ? c.lane : c.pos,
+        angle: c.axis === 'h' ? (c.dir > 0 ? 0 : Math.PI) : (c.dir > 0 ? Math.PI / 2 : -Math.PI / 2)
+      };
+    },
+
+    activeDensity() {
+      const settings = GameState.settings || {};
+      const d = settings.trafficDensity || 'normal';
+      return d === 'low' ? 0.42 : (d === 'high' ? 1 : 0.75);
+    },
+
+    inDirection(c, along) {
+      return ((along - c.pos) * c.dir % c.len + c.len) % c.len;
     },
 
     update(dt) {
       if (!this.cars.length) this.build();
       this.time += dt;
       if (GameState.interiorActual) return;
-      const { carreras, avenidas } = window.MapManager.city.grid;
-      const horizontalGreen = (this.time % 12) < 6;
+      const map = window.MapManager;
+      const grid = map.city.grid || {};
+      const carreras = grid.vertical || grid.carreras || [];
+      const avenidas = grid.horizontal || grid.avenidas || [];
+      const horizontalGreen = (this.time % 14) < 7;
       const p = GameState.player;
-      this.cars.forEach((c) => {
-        const crossings = c.axis === 'h' ? carreras : avenidas;
-        const size = c.axis === 'h' ? 100 : 110;
-        const red = horizontalGreen !== (c.axis === 'h');
+      const keep = this.activeDensity();
+      // Posiciones de autos del jugador y NPCs para evitar atropellarlos / atascarlos
+      const playerInCar = !!GameState.enVehiculo;
+      const npcs = GameState.npcs || [];
+      const crossCentersH = carreras.map((v) => (v.center != null ? v.center : v + 50));
+      const crossCentersV = avenidas.map((v) => (v.center != null ? v.center : v + 55));
+      const crossWidthH = carreras.map((v) => v.width || 100);
+      const crossWidthV = avenidas.map((v) => v.width || 110);
+
+      for (let i = 0; i < this.cars.length; i++) {
+        const c = this.cars[i];
+        const bucket = ((c.densitySlot * 37) % 100) / 100;
+        if (bucket > keep) continue;
+
+        const isH = c.axis === 'h';
+        const isV = c.axis === 'v';
+        const crossings = isH ? carreras : avenidas;
+        const crossCenters = isH ? crossCentersH : crossCentersV;
+        const crossWidths = isH ? crossWidthH : crossWidthV;
+        const red = horizontalGreen !== isH;
         let blocked = false;
-        if (red) {
-          for (let i = 0; i < crossings.length; i++) {
-            const stop = c.dir > 0 ? crossings[i] - 46 : crossings[i] + size + 46;
+
+        // Semáforos / detenciones en esquinas (solo vías a nivel)
+        if (red && (isH || isV)) {
+          const stopLine = isH ? 46 : 42;
+          const edge = isH ? 'x' : 'y';
+          for (let j = 0; j < crossings.length; j++) {
+            const r = crossings[j];
+            const start = r[edge] != null ? r[edge] : (r.center - (r.width || (isH ? 100 : 110)) / 2);
+            const stop = c.dir > 0 ? start - stopLine : start + (r.width || (isH ? 100 : 110)) + stopLine;
             const gap = (stop - c.pos) * c.dir;
-            if (gap >= 0 && gap < 14) { blocked = true; break; }
+            if (gap >= -4 && gap < c.speed * dt + 14) { blocked = true; break; }
           }
         }
-        const along = c.axis === 'h' ? p.x : p.y;
-        const across = c.axis === 'h' ? p.y : p.x;
-        const ahead = (along - c.pos) * c.dir;
-        if (Math.abs(across - c.lane) < 34 && ahead > 0 && ahead < 95) blocked = true;
-        for (let i = 0; !blocked && i < this.cars.length; i++) {
-          const o = this.cars[i];
-          if (o === c || o.axis !== c.axis || o.lane !== c.lane) continue;
-          const d = (o.pos - c.pos) * c.dir;
-          if (d > 0 && d < 74) blocked = true;
+        // Evitar invadir el cruce si otro vehiculo viene en sentido perpendicular
+        if (!blocked && (isH || isV)) {
+          const nearCross = crossCenters.some((v, j) => Math.abs(c.pos - v) < crossWidths[j] / 2 + c.length / 2 + 14);
+          if (nearCross) {
+            for (let k = 0; k < this.cars.length; k++) {
+              const o = this.cars[k];
+              if (o === c || o.axis === c.axis || o.axis === 'd') continue;
+              const bucketO = ((o.densitySlot * 37) % 100) / 100;
+              if (bucketO > keep) continue;
+              const oCenters = o.axis === 'h' ? crossCentersH : crossCentersV;
+              const oWidths = o.axis === 'h' ? crossWidthH : crossWidthV;
+              const approaching = oCenters.some((v, j) => Math.abs(o.pos - v) < oWidths[j] / 2 + o.length / 2 + 14);
+              if (approaching && horizontalGreen === (o.axis === 'h')) { blocked = true; break; }
+            }
+          }
         }
+
+        // Distancia de seguridad con el vehículo que va delante en el mismo carril
+        if (!blocked) {
+          for (let k = 0; k < this.cars.length; k++) {
+            const o = this.cars[k];
+            if (o === c || o.axis !== c.axis || o.lane !== c.lane || o.seg !== c.seg) continue;
+            const bucketO = ((o.densitySlot * 37) % 100) / 100;
+            if (bucketO > keep) continue;
+            const d = (o.pos - c.pos) * c.dir;
+            if (d > 0 && d < (c.length + o.length) / 2 + 18) { blocked = true; break; }
+          }
+        }
+
+        // Peatones en cebra: ceder antes de avanzar (solo vías a nivel)
+        if (!blocked && (isH || isV) && typeof map.isCrosswalk === 'function') {
+          for (let k = 0; k < npcs.length; k++) {
+            const npc = npcs[k];
+            if (npc.culled) continue;
+            const along = isH ? npc.x : npc.y;
+            const across = isH ? npc.y : npc.x;
+            if (Math.abs(across - c.lane) > c.width / 2 + 10) continue;
+            if (!map.isCrosswalk(npc.x, npc.y)) continue;
+            const ahead = (along - c.pos) * c.dir;
+            if (ahead > 0 && ahead < c.length / 2 + 46) { blocked = true; break; }
+          }
+        }
+
+        // Auto del jugador: si va a pie, frenar antes de toparlo; si conduce, ceder suavemente
+        if (!blocked && p) {
+          const pose = this.carPose(c);
+          const dx = p.x - pose.x;
+          const dy = p.y - pose.y;
+          const ahead = dx * Math.cos(pose.angle) + dy * Math.sin(pose.angle);
+          const side = -dx * Math.sin(pose.angle) + dy * Math.cos(pose.angle);
+          if (Math.abs(side) < c.width / 2 + (playerInCar ? 16 : 14)
+            && ahead > 0 && ahead < (c.length + (playerInCar ? 60 : 0)) / 2 + 44) blocked = true;
+        }
+
         if (!blocked) c.pos = (c.pos + c.speed * c.dir * dt + c.len) % c.len;
-      });
+      }
     },
 
     draw(ctx) {
       if (GameState.interiorActual) return;
-      const v = CityArt.viewRect(80);
-      this.cars.forEach((c) => {
-        const x = c.axis === 'h' ? c.pos : c.lane;
-        const y = c.axis === 'h' ? c.lane : c.pos;
-        if (!CityArt.visible(v, x - 30, y - 30, 60, 60)) return;
+      const v = CityArt.viewRect(160);
+      const keep = this.activeDensity();
+      for (let i = 0; i < this.cars.length; i++) {
+        const c = this.cars[i];
+        const bucket = ((c.densitySlot * 37) % 100) / 100;
+        if (bucket > keep) continue;
+        const pose = this.carPose(c);
+        if (!CityArt.visible(v, pose.x - c.length, pose.y - c.length, c.length * 2, c.length * 2)) continue;
         ctx.save();
-        ctx.translate(x, y);
-        ctx.rotate(c.axis === 'h' ? (c.dir > 0 ? 0 : Math.PI) : (c.dir > 0 ? Math.PI / 2 : -Math.PI / 2));
+        ctx.translate(pose.x, pose.y);
+        ctx.rotate(pose.angle);
+        const L = c.length, W = c.width;
+        // Sombra
         ctx.fillStyle = 'rgba(0,0,0,0.35)';
-        ctx.fillRect(-23, -9, 52, 25);
-        ctx.fillStyle = c.color;
-        ctx.fillRect(-26, -13, 52, 26);
-        ctx.fillStyle = 'rgba(12,22,36,0.82)';
-        ctx.fillRect(4, -10, 10, 20);
-        ctx.fillRect(-17, -10, 7, 20);
-        ctx.fillStyle = '#ffeab0';
-        ctx.fillRect(23, -11, 3, 6);
-        ctx.fillRect(23, 5, 3, 6);
-        ctx.fillStyle = '#ff5050';
-        ctx.fillRect(-26, -11, 3, 5);
-        ctx.fillRect(-26, 6, 3, 5);
+        this._roundRect(ctx, -L/2 + 3, -W/2 + 4, L, W, 4);
+        ctx.fill();
+
+        if (c.type === 'moto') {
+          ctx.fillStyle = '#121a26';
+          this._roundRect(ctx, -L/2, -W/2, L, W, 4);
+          ctx.fill();
+          ctx.fillStyle = c.color;
+          this._roundRect(ctx, -L/2 + 4, -W/2 + 2, L - 9, W - 4, 3);
+          ctx.fill();
+          ctx.fillStyle = '#dbe8f7';
+          ctx.beginPath(); ctx.arc(0, 0, 4.2, 0, Math.PI * 2); ctx.fill();
+          ctx.fillStyle = '#ffeab0';
+          ctx.fillRect(L/2 - 4, -4, 3, 3);
+          ctx.fillStyle = '#ff5050';
+          ctx.fillRect(-L/2, -3, 2, 6);
+        } else if (c.type === 'metrolinea' || c.type === 'buseta') {
+          ctx.fillStyle = c.color;
+          this._roundRect(ctx, -L/2, -W/2, L, W, 5);
+          ctx.fill();
+          ctx.strokeStyle = c.type === 'metrolinea' ? '#78e0c0' : '#3e7ab5';
+          ctx.lineWidth = 1.4;
+          ctx.stroke();
+          if (c.type === 'metrolinea') {
+            ctx.fillStyle = '#1b6f9c';
+            ctx.fillRect(-L/2 + 2, -W/2, L - 4, W * 0.32);
+            ctx.fillStyle = '#0f2333';
+            for (let wx = -L/2 + 10; wx < L/2 - 14; wx += 16) ctx.fillRect(wx, -W/2 + 4, 11, 6);
+          }
+          ctx.fillStyle = 'rgba(12,22,36,0.8)';
+          for (let wx = -L/2 + 10; wx < L/2 - 14; wx += 16) ctx.fillRect(wx, 1, 11, W * 0.32);
+          ctx.fillStyle = '#ffe8b0';
+          ctx.fillRect(L/2 - 4, -W/2 + 3, 3, 6);
+          ctx.fillRect(L/2 - 4, W/2 - 9, 3, 6);
+          ctx.fillStyle = '#ff5050';
+          ctx.fillRect(-L/2, -W/2 + 3, 3, 6);
+          ctx.fillRect(-L/2, W/2 - 9, 3, 6);
+          if (c.type === 'metrolinea') {
+            ctx.fillStyle = '#d7fff0';
+            ctx.font = 'bold 7px "Consolas", monospace';
+            ctx.textAlign = 'center';
+            ctx.fillText('METROLÍNEA', 0, W/2 - 3);
+          }
+        } else {
+          // auto / taxi
+          ctx.fillStyle = c.color;
+          this._roundRect(ctx, -L/2, -W/2, L, W, 5);
+          ctx.fill();
+          ctx.strokeStyle = 'rgba(10,18,28,0.45)';
+          ctx.lineWidth = 1;
+          ctx.stroke();
+          ctx.fillStyle = 'rgba(12,22,36,0.82)';
+          this._roundRect(ctx, -8, -W/2 + 3, 22, W - 6, 3);
+          ctx.fill();
+          this._roundRect(ctx, -L/2 + 8, -W/2 + 3, 10, W - 6, 2);
+          ctx.fill();
+          if (c.type === 'taxi') {
+            ctx.fillStyle = '#191b1f';
+            ctx.fillRect(-4, -6, 12, 12);
+            ctx.fillStyle = '#fff2b0';
+            ctx.fillRect(-2, -4, 8, 8);
+          }
+          ctx.fillStyle = '#ffeab0';
+          ctx.fillRect(L/2 - 4, -W/2 + 3, 4, 6);
+          ctx.fillRect(L/2 - 4, W/2 - 9, 4, 6);
+          ctx.fillStyle = '#ff5050';
+          ctx.fillRect(-L/2, -W/2 + 3, 3, 6);
+          ctx.fillRect(-L/2, W/2 - 9, 3, 6);
+        }
         ctx.restore();
-      });
+      }
+    },
+
+    collisionBoxes() {
+      if (GameState.interiorActual) return [];
+      const keep = this.activeDensity();
+      const boxes = [];
+      for (let i = 0; i < this.cars.length; i++) {
+        const c = this.cars[i];
+        if (((c.densitySlot * 37) % 100) / 100 > keep) continue;
+        const pose = this.carPose(c);
+        const w = Math.abs(Math.cos(pose.angle)) * c.length + Math.abs(Math.sin(pose.angle)) * c.width;
+        const h = Math.abs(Math.sin(pose.angle)) * c.length + Math.abs(Math.cos(pose.angle)) * c.width;
+        boxes.push({ x: pose.x - w / 2, y: pose.y - h / 2, w, h });
+      }
+      return boxes;
+    },
+
+    _roundRect(ctx, x, y, w, h, r) {
+      const rr = Math.min(r, w / 2, h / 2);
+      ctx.beginPath();
+      ctx.moveTo(x + rr, y);
+      ctx.arcTo(x + w, y, x + w, y + h, rr);
+      ctx.arcTo(x + w, y + h, x, y + h, rr);
+      ctx.arcTo(x, y + h, x, y, rr);
+      ctx.arcTo(x, y, x + w, y, rr);
+      ctx.closePath();
     }
   };
 

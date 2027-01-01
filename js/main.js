@@ -77,6 +77,49 @@
     }
   }
 
+  /**
+   * Envuelve SaveManager.applyLocation (usado por ui.js y story.js) para
+   * sanear posiciones corruptas o fuera de los nuevos límites de Bucaramanga
+   * sin modificar js/save.js.
+   */
+  function hardenSaveLocation() {
+    const sm = window.SaveManager;
+    if (!sm || sm._redStarLocationHardened || typeof sm.applyLocation !== 'function') return;
+    const original = sm.applyLocation.bind(sm);
+    sm.applyLocation = function safeApplyLocation() {
+      try {
+        const result = original();
+        if (window.Engine && typeof window.Engine.sanitizeState === 'function') {
+          window.Engine.sanitizeState();
+        }
+        if (window.MapManager && typeof window.MapManager._snapCameraToPlayer === 'function') {
+          window.MapManager._snapCameraToPlayer();
+        }
+        return result;
+      } catch (err) {
+        console.error('[Red Star] Ubicación guardada inválida; usando spawn de Sede DIB:', err);
+        if (window.Engine && typeof window.Engine.sanitizeState === 'function') {
+          window.Engine.sanitizeState();
+        }
+        if (window.MapManager && typeof window.MapManager.loadZone === 'function') {
+          window.MapManager.loadZone('bucaramanga', 'fromDIB');
+        }
+        return false;
+      }
+    };
+    sm._redStarLocationHardened = true;
+  }
+
+  function reportBootError(phase, err) {
+    console.error('[Red Star] Error al iniciar (' + phase + '):', err);
+    if (typeof window.UIManager !== 'undefined' && typeof window.UIManager.showRenderError === 'function') {
+      let file = 'js/main.js (' + phase + ')';
+      const match = err && err.stack ? String(err.stack).match(/([A-Za-z0-9_./\\-]+\.js):(\d+):(\d+)/) : null;
+      if (match) file = match[1].replace(/\\/g, '/').replace(/^.*\/js\//, 'js/') + ':' + match[2];
+      window.UIManager.showRenderError(file, err && err.message ? err.message : String(err));
+    }
+  }
+
   // ----------------------------------------------------------
   // Arranque
   // ----------------------------------------------------------
@@ -93,16 +136,22 @@
     }
 
     // Inicializar módulos (hooks seguros)
-    UI.init();
-    if (typeof Audio.init === 'function') Audio.init();
-    if (typeof Save.init === 'function') Save.init();
-    if (typeof Story.init === 'function') Story.init();
-    Map.init();
+    try {
+      UI.init();
+      if (typeof Audio.init === 'function') Audio.init();
+      if (typeof Save.init === 'function') Save.init();
+      hardenSaveLocation();
+      if (typeof Story.init === 'function') Story.init();
+      Map.init();
 
-    window.Guide.init();
-    window.Notebook.init();
-    window.DibDatabase.init();
-    window.PauseMenu.init();
+      window.Guide.init();
+      window.Notebook.init();
+      window.DibDatabase.init();
+      window.PauseMenu.init();
+    } catch (err) {
+      reportBootError('módulos', err);
+      return;
+    }
 
     // audio.js titula el botón con "(M)"; M ahora abre el mapa y el silencio es U
     if (typeof Audio.syncHudButton === 'function') {
@@ -121,13 +170,24 @@
     }
 
     // Inicializar y arrancar engine
-    Engine.init();
-    Engine.start();
+    try {
+      Engine.init();
+      if (typeof Engine.sanitizeState === 'function') Engine.sanitizeState();
+      Engine.start();
 
-    // Asegurar primera zona ("bucaramanga") y registrar en el mapa global
-    if (typeof Map.init === 'function') Map.init();
-    if (!GameState.currentZoneId && typeof Map.loadZone === 'function') {
-      Map.loadZone('bucaramanga', 'default');
+      // Asegurar primera zona ("bucaramanga") y registrar en el mapa global
+      if (typeof Map.init === 'function') Map.init();
+      if (!GameState.currentZoneId && typeof Map.loadZone === 'function') {
+        Map.loadZone('bucaramanga', 'default');
+      }
+      if (typeof Engine.sanitizeState === 'function') Engine.sanitizeState();
+    } catch (err) {
+      reportBootError('engine', err);
+      if (typeof Engine.sanitizeState === 'function') {
+        try { Engine.sanitizeState(); } catch (_e) { /* ignorar */ }
+      }
+      if (typeof Engine.start === 'function') Engine.start();
+      return;
     }
 
     // Hook opcional: sincronizar UI cuando cambia el modo observación

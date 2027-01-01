@@ -15,6 +15,138 @@
     contextHint: '',
     _lightCanvas: null,
     _lightCtx: null,
+    _errorActive: false,
+    _lastErrorLog: 0,
+    _lastErrorSig: '',
+
+    /** Número finito seguro (evita NaN/Infinity en cámara, zoom y render). */
+    _finite(value, fallback) {
+      return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+    },
+
+    /**
+     * Blinda el estado global frente a posiciones guardadas corruptas,
+     * fuera de los límites del mundo o dentro de edificios/calzadas.
+     * Reubica al jugador en el spawn de la Sede DIB cuando procede.
+     */
+    sanitizeState() {
+      const world = GameState.world || CONFIG;
+      const w = this._finite(world.width, CONFIG.WORLD_WIDTH);
+      const h = this._finite(world.height, CONFIG.WORLD_HEIGHT);
+      world.width = w;
+      world.height = h;
+      const city = window.MapManager && window.MapManager.city;
+      const spawn = (city && city.spawnPoints && (city.spawnPoints.fromDIB || city.spawnPoints.default))
+        || { x: 1440, y: 770, dirX: 0, dirY: 1 };
+
+      const p = GameState.player;
+      if (p) {
+        const inBounds = (x, y) => Number.isFinite(x) && Number.isFinite(y)
+          && x >= 24 && y >= 24 && x <= w - 24 && y <= h - 24;
+        let invalid = !inBounds(p.x, p.y);
+        if (!invalid && !GameState.interiorActual && window.MapManager) {
+          const map = window.MapManager;
+          if (typeof map.isRoadCarriage === 'function' && map.isRoadCarriage(p.x, p.y)) {
+            invalid = true;
+          } else {
+            const blocks = GameState.blocks || [];
+            for (let i = 0; i < blocks.length; i++) {
+              const b = blocks[i];
+              if (b.type !== 'building' && b.type !== 'wall') continue;
+              if (p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h) {
+                invalid = true;
+                break;
+              }
+            }
+          }
+        }
+        if (invalid) {
+          p.x = this._finite(spawn.x, 1440);
+          p.y = this._finite(spawn.y, 770);
+          p.dirX = spawn.dirX != null ? spawn.dirX : 0;
+          p.dirY = spawn.dirY != null ? spawn.dirY : 1;
+          console.warn('[Red Star] Posición inválida o fuera de límites; reubicada en Sede DIB.');
+        }
+        p.dirX = this._finite(p.dirX, 1);
+        p.dirY = this._finite(p.dirY, 0);
+        p.radius = this._finite(p.radius, CONFIG.PLAYER_RADIUS);
+        p.speed = this._finite(p.speed, CONFIG.PLAYER_SPEED);
+        p.moving = !!p.moving;
+      }
+
+      const vp = GameState.vehiculoPos;
+      if (vp && (!Number.isFinite(vp.x) || !Number.isFinite(vp.y)
+        || vp.x < 24 || vp.y < 24 || vp.x > w - 24 || vp.y > h - 24)) {
+        const v = (city && city.vehicle) || { x: 1920, y: 2920 };
+        vp.x = this._finite(v.x, 1440);
+        vp.y = this._finite(v.y, 770);
+      }
+      if (vp) vp.angle = this._finite(vp.angle, 0);
+
+      GameState.camera.x = this._finite(GameState.camera.x, p ? p.x : 0);
+      GameState.camera.y = this._finite(GameState.camera.y, p ? p.y : 0);
+      GameState.cameraZoom = Math.max(CONFIG.CAMERA_ZOOM_MIN,
+        Math.min(CONFIG.CAMERA_ZOOM_MAX, this._finite(GameState.cameraZoom, CONFIG.CAMERA_ZOOM_DEFAULT)));
+      GameState.aimAngle = this._finite(GameState.aimAngle, Math.atan2(p ? p.dirY : 0, p ? p.dirX : 1));
+      GameState.nightFactor = Math.max(0, Math.min(1, this._finite(GameState.nightFactor, 1)));
+
+      const view = GameState.viewport;
+      if (view) {
+        view.width = Math.max(1, this._finite(view.width, window.innerWidth || 1280));
+        view.height = Math.max(1, this._finite(view.height, window.innerHeight || 720));
+        view.dpr = Math.max(1, Math.min(3, this._finite(view.dpr, 1)));
+        view.zoom = this._finite(view.zoom, GameState.cameraZoom);
+      }
+      this.transitionAlpha = Math.max(0, Math.min(1, this._finite(this.transitionAlpha, 0)));
+      this.clampCamera();
+      return true;
+    },
+
+    /** Muestra un aviso discreto cuando update()/render() falla, sin pantallazo negro silencioso. */
+    handleRenderError(phase, err) {
+      const message = err && err.message ? String(err.message) : String(err || 'Error desconocido');
+      let file = 'js/engine.js (' + phase + ')';
+      const stack = err && err.stack ? String(err.stack) : '';
+      const match = stack.match(/([A-Za-z0-9_./\\-]+\.js):(\d+):(\d+)/);
+      if (match) file = match[1].replace(/\\/g, '/').replace(/^.*\/js\//, 'js/') + ':' + match[2];
+      const sig = file + '|' + message;
+      const now = performance.now ? performance.now() : Date.now();
+      if (sig !== this._lastErrorSig || now - this._lastErrorLog > 2500) {
+        console.error('[Red Star] Fallo en ' + phase + ' (' + file + '):', err);
+        this._lastErrorSig = sig;
+        this._lastErrorLog = now;
+      }
+      this._errorActive = true;
+      // Intenta recuperar valores no finitos de inmediato para que el siguiente frame pinte
+      this.sanitizeState();
+      if (GameState.ctx && typeof GameState.ctx.setTransform === 'function') {
+        // Limpia pila de estados y transformaciones deformadas por el fallo
+        for (let i = 0; i < 8; i++) GameState.ctx.restore();
+        GameState.ctx.setTransform(1, 0, 0, 1, 0, 0);
+        GameState.ctx.globalCompositeOperation = 'source-over';
+        GameState.ctx.globalAlpha = 1;
+      }
+      const ui = window.UIManager;
+      if (ui && typeof ui.showRenderError === 'function') ui.showRenderError(file, message);
+    },
+
+    /** Reintento manual desde el overlay de error. */
+    recoverFromError() {
+      this._errorActive = false;
+      this.sanitizeState();
+      this.resizeCanvas();
+      this.transitionAlpha = 0;
+      this.transitionPhase = null;
+      this.pendingTransition = null;
+      GameState.keys = {};
+      if (window.MapManager && typeof window.MapManager._snapCameraToPlayer === 'function') {
+        window.MapManager._snapCameraToPlayer();
+      }
+      const ui = window.UIManager;
+      if (ui && typeof ui.hideRenderError === 'function') ui.hideRenderError();
+      this.render();
+      return true;
+    },
 
     // --------------------------------------------------------
     // Inicialización
@@ -45,6 +177,7 @@
 
       this.bindInput();
       this.loadInitialMap();
+      this.sanitizeState();
       this.centerCameraOnPlayer();
       this.updateFlashlight();
 
@@ -60,29 +193,42 @@
       const { canvas, ctx } = GameState;
       if (!canvas || !ctx) return;
 
-      const dpr = Math.max(1, window.devicePixelRatio || 1);
+      const dpr = Math.max(1, Math.min(3, this._finite(window.devicePixelRatio, 1)));
       const container = canvas.parentElement;
       let width = 0;
       let height = 0;
       if (container && typeof container.getBoundingClientRect === 'function') {
         const rect = container.getBoundingClientRect();
-        width = Math.floor(rect.width);
-        height = Math.floor(rect.height);
+        width = Math.floor(this._finite(rect && rect.width, 0));
+        height = Math.floor(this._finite(rect && rect.height, 0));
       }
-      width = width || container && container.clientWidth || window.innerWidth;
-      height = height || container && container.clientHeight || window.innerHeight;
-      width = Math.max(1, width);
-      height = Math.max(1, height);
+      width = width || (container && container.clientWidth) || window.innerWidth || 1280;
+      height = height || (container && container.clientHeight) || window.innerHeight || 720;
+      width = Math.max(1, Math.min(16384, this._finite(width, 1280)));
+      height = Math.max(1, Math.min(16384, this._finite(height, 720)));
 
-      const pixelW = Math.round(width * dpr);
-      const pixelH = Math.round(height * dpr);
+      let pixelW = Math.round(width * dpr);
+      let pixelH = Math.round(height * dpr);
+      if (!(pixelW > 0 && pixelH > 0)) { pixelW = 1280; pixelH = 720; }
       if (canvas.width !== pixelW || canvas.height !== pixelH) {
         canvas.width = pixelW;
         canvas.height = pixelH;
       }
+      if (!(canvas.width > 0 && canvas.height > 0)) {
+        canvas.width = 1280;
+        canvas.height = 720;
+      }
       // El canvas ocupa el 100% del contenedor (CSS), sin depender del zoom del navegador
       canvas.style.width = '100%';
       canvas.style.height = '100%';
+
+      // Validar también el minimapa tras ResizeObserver (evita canvas 0x0)
+      const minimap = document.getElementById('minimap');
+      if (minimap && (!(minimap.width > 0) || !(minimap.height > 0))) {
+        const ms = Math.round(Math.max(1, this._finite(minimap.clientWidth, 232)) * dpr);
+        minimap.width = ms;
+        minimap.height = ms;
+      }
 
       // Dibujamos en coordenadas CSS (píxeles lógicos) con nitidez Retina/DPR
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -91,17 +237,19 @@
         width,
         height,
         dpr,
-        zoom: GameState.cameraZoom || 1
+        zoom: this._finite(GameState.cameraZoom, CONFIG.CAMERA_ZOOM_DEFAULT)
       };
     },
 
     getViewport() {
-      if (GameState.viewport) return GameState.viewport;
+      const v = GameState.viewport;
+      if (v && Number.isFinite(v.width) && v.width > 0 && Number.isFinite(v.height) && v.height > 0
+        && Number.isFinite(v.dpr) && v.dpr > 0) return v;
       return {
-        width: window.innerWidth,
-        height: window.innerHeight,
-        dpr: Math.max(1, window.devicePixelRatio || 1),
-        zoom: GameState.cameraZoom || 1
+        width: Math.max(1, this._finite(window.innerWidth, 1280)),
+        height: Math.max(1, this._finite(window.innerHeight, 720)),
+        dpr: Math.max(1, Math.min(3, this._finite(window.devicePixelRatio, 1))),
+        zoom: this._finite(GameState.cameraZoom, CONFIG.CAMERA_ZOOM_DEFAULT)
       };
     },
 
@@ -111,11 +259,14 @@
     /** Escala automática según la ventana (evita depender del zoom del navegador). */
     getViewScale() {
       const view = this.getViewport();
-      return Math.max(0.8, Math.min(1.25, Math.min(view.width / 1360, view.height / 760)));
+      const scale = Math.min(view.width / 1360, view.height / 760);
+      return Number.isFinite(scale) && scale > 0 ? Math.max(0.8, Math.min(1.25, scale)) : 1;
     },
 
     getZoom() {
-      return (GameState.cameraZoom || CONFIG.CAMERA_ZOOM_DEFAULT) * this.getViewScale();
+      const z = this._finite(GameState.cameraZoom, CONFIG.CAMERA_ZOOM_DEFAULT);
+      const safe = Math.max(CONFIG.CAMERA_ZOOM_MIN, Math.min(CONFIG.CAMERA_ZOOM_MAX, z));
+      return safe * this.getViewScale();
     },
 
     setZoom(value) {
@@ -136,22 +287,29 @@
     getVisibleWorldSize() {
       const view = this.getViewport();
       const zoom = this.getZoom();
-      return { width: view.width / zoom, height: view.height / zoom };
+      return {
+        width: Math.max(1, view.width / zoom),
+        height: Math.max(1, view.height / zoom)
+      };
     },
 
     worldToScreen(wx, wy) {
       const zoom = this.getZoom();
+      const cx = this._finite(GameState.camera.x, 0);
+      const cy = this._finite(GameState.camera.y, 0);
       return {
-        x: (wx - GameState.camera.x) * zoom,
-        y: (wy - GameState.camera.y) * zoom
+        x: (this._finite(wx, 0) - cx) * zoom,
+        y: (this._finite(wy, 0) - cy) * zoom
       };
     },
 
     screenToWorld(sx, sy) {
       const zoom = this.getZoom();
+      const cx = this._finite(GameState.camera.x, 0);
+      const cy = this._finite(GameState.camera.y, 0);
       return {
-        x: GameState.camera.x + sx / zoom,
-        y: GameState.camera.y + sy / zoom
+        x: cx + this._finite(sx, 0) / zoom,
+        y: cy + this._finite(sy, 0) / zoom
       };
     },
 
@@ -390,10 +548,11 @@
     },
 
     centerCameraOnPlayer() {
-      const { player, camera, world } = GameState;
+      const { player, camera } = GameState;
       const view = this.getViewport();
-      camera.x = player.x - view.width / 2;
-      camera.y = player.y - view.height / 2;
+      const zoom = this.getZoom();
+      camera.x = this._finite(player.x, 0) - view.width / (2 * zoom);
+      camera.y = this._finite(player.y, 0) - view.height / (2 * zoom);
       this.clampCamera();
     },
 
@@ -429,24 +588,41 @@
       GameState.time.delta = delta;
       GameState.time.fps = delta > 0 ? Math.round(1 / delta) : 0;
 
-      if (GameState.paused) {
-        // En pausa nada avanza: se desplazan también los avisos temporizados
-        if (this.contextHintUntil) this.contextHintUntil += deltaMs;
-      } else {
-        // El reloj (y el ciclo día/noche) solo corre jugando
-        const overlay = window.UIManager && window.UIManager.isOverlayActive();
-        if (GameState.stats && !GameState.inMenu && !overlay) GameState.stats.tiempoJugado += delta;
-        this.update(delta);
+      let phase = 'update';
+      try {
+        if (GameState.paused) {
+          // En pausa nada avanza: se desplazan también los avisos temporizados
+          if (this.contextHintUntil) this.contextHintUntil += deltaMs;
+        } else {
+          // El reloj (y el ciclo día/noche) solo corre jugando
+          const overlay = window.UIManager && window.UIManager.isOverlayActive();
+          if (GameState.stats && !GameState.inMenu && !overlay) GameState.stats.tiempoJugado += delta;
+          this.update(delta);
+        }
+        phase = 'render';
+        this.render();
+        if (this._errorActive) {
+          this._errorActive = false;
+          if (window.UIManager && typeof window.UIManager.hideRenderError === 'function') {
+            window.UIManager.hideRenderError();
+          }
+        }
+      } catch (err) {
+        this.handleRenderError(phase, err);
+      } finally {
+        // El bucle nunca muere por una excepción aislada: evita el pantallazo negro
+        this.rafId = requestAnimationFrame((ts) => this.loop(ts));
       }
-      this.render();
-
-      this.rafId = requestAnimationFrame((ts) => this.loop(ts));
     },
 
     // --------------------------------------------------------
     // Actualización
     // --------------------------------------------------------
     update(dt) {
+      if (!GameState.player || !Number.isFinite(GameState.player.x) || !Number.isFinite(GameState.player.y)
+        || !Number.isFinite(GameState.cameraZoom)) {
+        this.sanitizeState();
+      }
       this.updateTransition(dt);
       const fastTravelOpen = !!(window.MapManager && window.MapManager.fastTravelOpen);
       const overlay = !!(window.UIManager && window.UIManager.isOverlayActive());
@@ -500,12 +676,16 @@
           const vp = GameState.vehiculoPos;
           const oldX = vp.x;
           const oldY = vp.y;
-          this.movePointWithCollisions(vp, nx * carSpeed, ny * carSpeed, 22);
+          const trafficBoxes = window.Traffic && typeof window.Traffic.collisionBoxes === 'function'
+            ? window.Traffic.collisionBoxes() : [];
+          this.movePointWithCollisions(vp, nx * carSpeed, ny * carSpeed, 22, trafficBoxes);
           if (Math.hypot(vp.x - oldX, vp.y - oldY) > 0.01) {
             vp.angle = Math.atan2(vp.y - oldY, vp.x - oldX);
           }
           player.x = vp.x;
           player.y = vp.y;
+          // Despeje suave de peatones junto al auto del jugador (sin atascarlos)
+          this._clearPedestriansFromCar(vp);
           GameState.carWheelPhase = (GameState.carWheelPhase || 0) + dt * 16;
           if (window.AudioManager && typeof window.AudioManager.playStep === 'function') {
             window.AudioManager.playStep();
@@ -521,28 +701,48 @@
     },
 
     // Movimiento genérico de un punto con colisiones AABB (jugador/vehículo)
-    movePointWithCollisions(point, dx, dy, radius) {
+    // Movimiento generico de un punto con colisiones AABB (jugador/vehiculo)
+    movePointWithCollisions(point, dx, dy, radius, extraBlocks) {
       const { world, blocks } = GameState;
+      const solids = extraBlocks && extraBlocks.length ? blocks.concat(extraBlocks) : blocks;
       const box = () => ({ x: point.x - radius, y: point.y - radius, w: radius * 2, h: radius * 2 });
 
       point.x += dx;
       let b = box();
-      for (let i = 0; i < blocks.length; i++) {
-        const blk = blocks[i];
+      for (let i = 0; i < solids.length; i++) {
+        const blk = solids[i];
         if (!this.aabbIntersects(b, blk)) continue;
         point.x = dx > 0 ? blk.x - radius : blk.x + blk.w + radius;
         b = box();
       }
       point.y += dy;
       b = box();
-      for (let i = 0; i < blocks.length; i++) {
-        const blk = blocks[i];
+      for (let i = 0; i < solids.length; i++) {
+        const blk = solids[i];
         if (!this.aabbIntersects(b, blk)) continue;
         point.y = dy > 0 ? blk.y - radius : blk.y + blk.h + radius;
         b = box();
       }
       point.x = Math.max(radius, Math.min(world.width - radius, point.x));
       point.y = Math.max(radius, Math.min(world.height - radius, point.y));
+    },
+
+    /** Separa peatones del auto del jugador sin empujarlos a la calzada. */
+    _clearPedestriansFromCar(vp) {
+      const npcs = GameState.npcs || [];
+      const r = 30;
+      for (let i = 0; i < npcs.length; i++) {
+        const npc = npcs[i];
+        if (npc.culled) continue;
+        const dx = npc.x - vp.x;
+        const dy = npc.y - vp.y;
+        if (Math.abs(dx) > r + 18 || Math.abs(dy) > r + 18) continue;
+        if (Math.abs(dx) + Math.abs(dy) < 4) continue;
+        const push = 12;
+        const sx = Math.abs(dx) >= Math.abs(dy) ? Math.sign(dx) * push : 0;
+        const sy = Math.abs(dy) > Math.abs(dx) ? Math.sign(dy) * push : 0;
+        this._movePedestrian(npc, sx, sy, CONFIG.PEDESTRIAN_COLLISION_RADIUS || 9, npcs, i);
+      }
     },
 
     // --------------------------------------------------------
@@ -627,13 +827,18 @@
     updateCamera(dt) {
       const { player, camera } = GameState;
       const visible = this.getVisibleWorldSize();
+      const px = this._finite(player.x, 0);
+      const py = this._finite(player.y, 0);
+      if (!Number.isFinite(px) || !Number.isFinite(py)) this.sanitizeState();
+      camera.x = this._finite(camera.x, px);
+      camera.y = this._finite(camera.y, py);
 
       // Sigue siempre a Andrés (o al auto, cuyas coordenadas copia player)
-      const targetX = player.x - visible.width / 2;
-      const targetY = player.y - visible.height / 2;
+      const targetX = this._finite(player.x, px) - visible.width / 2;
+      const targetY = this._finite(player.y, py) - visible.height / 2;
 
       // Lerp suave e independiente de FPS
-      const step = Math.min(0.25, Math.max(0.016, dt || 0.016) * 60);
+      const step = Math.min(0.25, Math.max(0.016, this._finite(dt, 0.016)) * 60);
       const lerp = 1 - Math.pow(1 - CONFIG.CAMERA_LERP, step);
       camera.x += (targetX - camera.x) * lerp;
       camera.y += (targetY - camera.y) * lerp;
@@ -644,16 +849,20 @@
     clampCamera() {
       const { camera, world } = GameState;
       const visible = this.getVisibleWorldSize();
+      const w = this._finite(world.width, CONFIG.WORLD_WIDTH);
+      const h = this._finite(world.height, CONFIG.WORLD_HEIGHT);
+      camera.x = this._finite(camera.x, 0);
+      camera.y = this._finite(camera.y, 0);
 
-      if (visible.width >= world.width) {
-        camera.x = (world.width - visible.width) / 2;
+      if (visible.width >= w) {
+        camera.x = (w - visible.width) / 2;
       } else {
-        camera.x = Math.max(0, Math.min(world.width - visible.width, camera.x));
+        camera.x = Math.max(0, Math.min(w - visible.width, camera.x));
       }
-      if (visible.height >= world.height) {
-        camera.y = (world.height - visible.height) / 2;
+      if (visible.height >= h) {
+        camera.y = (h - visible.height) / 2;
       } else {
-        camera.y = Math.max(0, Math.min(world.height - visible.height, camera.y));
+        camera.y = Math.max(0, Math.min(h - visible.height, camera.y));
       }
     },
 
@@ -763,9 +972,26 @@
       const minY = GameState.camera.y - margin;
       const maxX = GameState.camera.x + visible.width + margin;
       const maxY = GameState.camera.y + visible.height + margin;
+      const npcDensity = (GameState.settings && GameState.settings.npcDensity) || 'normal';
+      const densityKeep = npcDensity === 'low' ? 0.7 : (npcDensity === 'high' ? 1 : 0.85);
 
       for (let i = 0; i < npcs.length; i++) {
         const npc = npcs[i];
+        // Densidad configurable: mantiene siempre NPCs clave y escala los ambientales
+        const isStoryNpc = !!(npc.storyNpc || npc.isStory || npc.role === 'policia' || npc.role === 'dib' || npc.role === 'sospechoso' || npc.role === 'vendedor' || npc.role === 'informante' || npc.role === 'testigo');
+        let densityHide = false;
+        if (!isStoryNpc) {
+          const idx = typeof npc.ambientIndex === 'number' ? npc.ambientIndex : i;
+          // distribucion estable por indice para no hacer parpadeo
+          const bucket = ((idx * 37) % 100) / 100;
+          densityHide = bucket > densityKeep;
+        }
+        if (densityHide) {
+          npc.culled = true;
+          npc.moving = false;
+          npc.active = false;
+          continue;
+        }
         // Culling fuera de la cámara (con margen para no saltar al entrar en pantalla)
         const culled = npc.x < minX || npc.x > maxX || npc.y < minY || npc.y > maxY;
         npc.culled = culled;
@@ -785,7 +1011,7 @@
           const dy = targetY - npc.y;
           const stepX = Math.max(-42 * dt, Math.min(42 * dt, dx));
           const stepY = Math.max(-42 * dt, Math.min(42 * dt, dy));
-          this._movePedestrian(npc, stepX, stepY, 12, npcs, i);
+          this._movePedestrian(npc, stepX, stepY, CONFIG.PEDESTRIAN_COLLISION_RADIUS || 9, npcs, i);
           if (Math.abs(dx) > Math.abs(dy)) npc.angle = dx >= 0 ? 0 : Math.PI;
           else if (Math.abs(dy) > 0.2) npc.angle = dy >= 0 ? Math.PI / 2 : -Math.PI / 2;
           npc.moving = Math.hypot(dx, dy) > 0.3;
@@ -804,48 +1030,81 @@
       for (let i = 0; i < blocks.length; i++) {
         if (this.aabbIntersects(box, blocks[i])) return true;
       }
+      // Nunca sobre la calzada, salvo cruce peatonal
+      const map = window.MapManager;
+      if (map && typeof map.isRoadCarriage === 'function') {
+        const onRoad = map.isRoadCarriage(x, y);
+        const onCrosswalk = typeof map.isCrosswalk === 'function' && map.isCrosswalk(x, y);
+        if (onRoad && !onCrosswalk) return true;
+      }
       for (let i = 0; i < npcs.length; i++) {
         if (i === ignoreIndex || npcs[i].culled) continue;
         const other = npcs[i];
-        if (Math.abs(other.x - x) > 24 || Math.abs(other.y - y) > 24) continue;
-        if (Math.hypot(other.x - x, other.y - y) < 22) return true;
+        const minDist = 16;
+        if (Math.abs(other.x - x) > minDist + 8 || Math.abs(other.y - y) > minDist + 8) continue;
+        if (Math.hypot(other.x - x, other.y - y) < minDist) return true;
       }
       return false;
     },
 
     _movePedestrian(npc, stepX, stepY, radius, npcs, index) {
+      let moved = false;
       // Los ejes se resuelven por separado para deslizarse suavemente junto a muros
       if (stepX !== 0) {
         const nx = npc.x + stepX;
-        if (!this._pedestrianBlocked(nx, npc.y, radius, index, npcs)) npc.x = nx;
+        if (!this._pedestrianBlocked(nx, npc.y, radius, index, npcs)) { npc.x = nx; moved = true; }
       }
       if (stepY !== 0) {
         const ny = npc.y + stepY;
-        if (!this._pedestrianBlocked(npc.x, ny, radius, index, npcs)) npc.y = ny;
+        if (!this._pedestrianBlocked(npc.x, ny, radius, index, npcs)) { npc.y = ny; moved = true; }
       }
+      // Si se atasca, invertir patrulla para evitar acumulaciones en esquinas/muros
+      if (!moved && (Math.abs(stepX) > 0.01 || Math.abs(stepY) > 0.01)) {
+        npc._stuck = (npc._stuck || 0) + 1;
+        if (npc._stuck > 8) {
+          npc.patrolPhase = (npc.patrolPhase || 0) + Math.PI;
+          npc.angle = (npc.angle || 0) + Math.PI;
+          npc._stuck = 0;
+        }
+      } else if (moved) {
+        npc._stuck = 0;
+      }
+      return moved;
     },
 
+    /** Actualiza el estado de proximidad de puertas de entrada y salida. */
     updateDoorways() {
-      const doorways = GameState.doorways || [];
-      const pBox = this.getPlayerAABB();
+      const player = GameState.player;
+      const doorways = Array.isArray(GameState.doorways) ? GameState.doorways : [];
+      if (!player || !Number.isFinite(player.x) || !Number.isFinite(player.y)) {
+        for (let i = 0; i < doorways.length; i++) doorways[i].active = false;
+        return;
+      }
+      // La puerta activa debe ser única: la más cercana dentro del radio de interacción.
+      let nearest = null;
+      let nearestDistance = Infinity;
+      const radius = GameState.interiorActual ? 76 : 92;
       for (let i = 0; i < doorways.length; i++) {
-        const d = doorways[i];
-        // Margen de cercanía para poder pulsar E frente a la puerta
-        const zone = { x: d.x - 35, y: d.y - 35, w: d.w + 70, h: d.h + 70 };
-        d.active = this.aabbIntersects(pBox, zone);
+        const door = doorways[i];
+        if (!door || !Number.isFinite(door.x) || !Number.isFinite(door.y)) {
+          if (door) door.active = false;
+          continue;
+        }
+        const w = Number.isFinite(door.w) ? Math.max(1, door.w) : 1;
+        const h = Number.isFinite(door.h) ? Math.max(1, door.h) : 1;
+        const cx = door.x + w / 2;
+        const cy = door.y + h / 2;
+        const dx = Math.max(Math.abs(player.x - cx) - w / 2, 0);
+        const dy = Math.max(Math.abs(player.y - cy) - h / 2, 0);
+        const distance = Math.hypot(dx, dy);
+        if (distance <= radius && distance < nearestDistance) {
+          nearest = door;
+          nearestDistance = distance;
+        }
       }
-    },
-
-    getNearestNPC() {
-      const npcs = GameState.npcs || [];
-      let best = null;
-      let bestDist = 80;
-      for (let i = 0; i < npcs.length; i++) {
-        // La interacción no depende del culling de cámara (evita desfases al teletransportarse)
-        const dist = Math.hypot(npcs[i].x - GameState.player.x, npcs[i].y - GameState.player.y);
-        if (dist < bestDist) { best = npcs[i]; bestDist = dist; }
+      for (let i = 0; i < doorways.length; i++) {
+        doorways[i].active = doorways[i] === nearest;
       }
-      return best;
     },
 
     getActiveDoorway() {
@@ -966,7 +1225,8 @@
       if (GameState.dinero >= price) {
         GameState.dinero -= price;
         GameState.vehiculoComprado = true;
-        GameState.vehiculoPos = { x: 900, y: 540, angle: 0 };
+        const spot = GameState.vehicleSpot || { x: 1920, y: 2920 };
+        GameState.vehiculoPos = { x: this._finite(spot.x, 1440), y: this._finite(spot.y, 770), angle: this._finite(spot.angle, 0) };
         if (window.AudioManager && typeof window.AudioManager.playClue === 'function') {
           window.AudioManager.playClue();
         }
@@ -1349,50 +1609,55 @@
       const v = GameState.vehiculoPos;
       const obs = GameState.modoObservacion;
       const active = this.nearVehicle() || GameState.enVehiculo;
+      const vs = CONFIG.VEHICLE_SCALE || 1.25;
 
       ctx.save();
       ctx.translate(v.x, v.y);
       ctx.rotate(v.angle || 0);
+      ctx.scale(vs, vs);
 
       // Sombra
       ctx.fillStyle = 'rgba(0,0,0,0.35)';
-      this._roundRect(ctx, -22, -13, 48, 28, 6);
+      this._roundRect(ctx, -28, -16, 60, 34, 7);
       ctx.fill();
 
-      // Halo en modo observación / cercanía
+      // Halo en modo observacion / cercania
       if (obs || active) {
         ctx.shadowColor = '#6fe7ff';
         ctx.shadowBlur = obs ? 28 : 14;
       }
 
-      // Carrocería
+      // Carroceria
       ctx.fillStyle = '#1f3b5c';
       ctx.strokeStyle = '#6fe7ff';
       ctx.lineWidth = 1.8;
-      this._roundRect(ctx, -24, -13, 48, 26, 6);
+      this._roundRect(ctx, -30, -16, 60, 32, 7);
       ctx.fill(); ctx.stroke();
 
       // Parabrisas / techo
       ctx.shadowBlur = 0;
       ctx.fillStyle = '#345a80';
-      this._roundRect(ctx, -6, -10, 18, 20, 3);
+      this._roundRect(ctx, -8, -12, 22, 24, 4);
       ctx.fill();
       ctx.fillStyle = 'rgba(111,231,255,0.35)';
-      ctx.fillRect(14, -9, 5, 18);
+      ctx.fillRect(16, -11, 6, 22);
 
       // Faros
       ctx.fillStyle = '#ffe8b0';
-      ctx.fillRect(22, -10, 3, 5);
-      ctx.fillRect(22, 5, 3, 5);
+      ctx.fillRect(27, -12, 4, 7);
+      ctx.fillRect(27, 5, 4, 7);
+      ctx.fillStyle = '#ff6a6a';
+      ctx.fillRect(-30, -12, 3, 6);
+      ctx.fillRect(-30, 6, 3, 6);
 
-      // Ruedas (animación simple mientras conduce)
+      // Ruedas (animacion simple mientras conduce)
       const offset = GameState.enVehiculo && GameState.player.moving
         ? Math.sin(GameState.carWheelPhase || 0) * 2 : 0;
       ctx.fillStyle = '#090e16';
-      ctx.fillRect(-15 + offset, -15, 10, 3);
-      ctx.fillRect(8 + offset, -15, 10, 3);
-      ctx.fillRect(-15 + offset, 12, 10, 3);
-      ctx.fillRect(8 + offset, 12, 10, 3);
+      ctx.fillRect(-18 + offset, -18, 12, 4);
+      ctx.fillRect(10 + offset, -18, 12, 4);
+      ctx.fillRect(-18 + offset, 14, 12, 4);
+      ctx.fillRect(10 + offset, 14, 12, 4);
       ctx.restore();
 
       if (obs || active) {
@@ -1400,7 +1665,7 @@
         ctx.font = '11px "Consolas", monospace';
         ctx.fillStyle = '#c9f2ff';
         ctx.textAlign = 'center';
-        ctx.fillText(GameState.enVehiculo ? '[F] Bajar' : '[F] Auto', v.x, v.y - 26);
+        ctx.fillText(GameState.enVehiculo ? '[F] Bajar' : '[F] Auto', v.x, v.y - 30);
         ctx.restore();
       }
     },
@@ -1429,13 +1694,13 @@
           ctx.save();
           ctx.fillStyle = 'rgba(111, 231, 255, 0.06)';
           ctx.beginPath();
-          ctx.arc(npc.x, npc.y, 28, 0, Math.PI * 2);
+          ctx.arc(npc.x, npc.y, 18, 0, Math.PI * 2);
           ctx.fill();
           ctx.strokeStyle = ring;
           ctx.globalAlpha = GameState.modoObservacion ? 0.75 : 0.45;
           ctx.lineWidth = npc.role === 'policia' || npc.role === 'sospechoso' ? 1.6 : 1;
           ctx.beginPath();
-          ctx.arc(npc.x, npc.y, 28, 0, Math.PI * 2);
+          ctx.arc(npc.x, npc.y, 18, 0, Math.PI * 2);
           ctx.stroke();
           ctx.restore();
         }
@@ -1445,19 +1710,21 @@
 
     /** Sprite de la hoja (fila 0) o, si no existe, el avatar procedural. */
     drawCharacter(ctx, x, y, angle, key, opts) {
-      const height = 70 * (opts.scale || 1);
+      const scale = opts.scale || 1;
+      const height = (CONFIG.CHARACTER_BASE_HEIGHT || 38) * scale;
+      const feetY = y + 12;
       ctx.save();
       ctx.fillStyle = COLORS.playerShadow;
       ctx.beginPath();
-      ctx.ellipse(x, y + 17, 18, 8, 0, 0, Math.PI * 2);
+      ctx.ellipse(x, feetY, 10 * scale, 4.5 * scale, 0, 0, Math.PI * 2);
       if (window.Sprites.get(key)) ctx.fill();
       ctx.restore();
       const dx = Math.cos(angle);
-      if (window.Sprites.drawWalk(ctx, key, x, y + 20, { moving: opts.moving, phase: opts.walkPhase, flip: dx < -0.3, height })) {
-        if (opts.label) window.CityArt.tag(ctx, opts.label, x, y + 34, '#dbe8f7', 10);
+      if (window.Sprites.drawWalk(ctx, key, x, feetY, { moving: opts.moving, phase: opts.walkPhase, flip: dx < -0.3, height })) {
+        if (opts.label) window.CityArt.tag(ctx, opts.label, x, feetY + 8, '#dbe8f7', 10);
         return;
       }
-      this.drawAvatar(ctx, x, y, angle, opts);
+      this.drawAvatar(ctx, x, y, angle, Object.assign({}, opts, { scale: (opts.scale || 1) * 0.58 }));
     },
 
     /**
@@ -1841,17 +2108,17 @@
       ctx.strokeStyle = '#6fe7ff';
       ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.ellipse(player.x, player.y + 17, 23, 11, 0, 0, Math.PI * 2);
+      ctx.ellipse(player.x, player.y + 12, 14, 6.5, 0, 0, Math.PI * 2);
       ctx.stroke();
-      ctx.translate(player.x, player.y + 17);
+      ctx.translate(player.x, player.y + 12);
       ctx.rotate(angle);
       ctx.fillStyle = '#6fe7ff';
       ctx.beginPath();
-      ctx.moveTo(33, 0); ctx.lineTo(24, -6); ctx.lineTo(24, 6);
+      ctx.moveTo(22, 0); ctx.lineTo(15, -4); ctx.lineTo(15, 4);
       ctx.fill();
       ctx.restore();
       this.drawCharacter(ctx, player.x, player.y, angle, 'andres', {
-        scale: 1.06,
+        scale: CONFIG.PLAYER_SPRITE_SCALE || 1,
         coat: '#162b45',
         coatLight: '#24436b',
         outline: '#6fe7ff',
@@ -1888,13 +2155,34 @@
      */
     drawLighting(view) {
       const { ctx, player } = GameState;
-      const night = GameState.nightFactor != null ? GameState.nightFactor : 1;
+      const night = this._finite(GameState.nightFactor, 1);
       const interior = !!GameState.interiorActual;
       const active = this.isFlashlightActive();
-      const ambientAlpha = interior
+      let ambientAlpha = interior
         ? 0.46
         : 0.06 + night * (active ? 0.34 : 0.26);
+      if (!Number.isFinite(ambientAlpha)) ambientAlpha = 0;
       if (ambientAlpha <= 0.01 && !active) return;
+
+      const vw = this._finite(view && view.width, 0);
+      const vh = this._finite(view && view.height, 0);
+      const w = Math.ceil(vw);
+      const h = Math.ceil(vh);
+      // Si la vista o la máscara no son válidas, omitimos el recorte oscuro
+      // en lugar de tapar toda la pantalla con una capa negra.
+      if (!(w > 0 && h > 0 && w <= 8192 && h <= 8192)) return;
+
+      let origin = null, angle = 0, zoom = 1, range = 0, halfAngle = CONFIG.FLASHLIGHT_ANGLE;
+      if (active) {
+        origin = this.worldToScreen(player.x, player.y);
+        angle = this.getAimAngle();
+        zoom = this.getZoom();
+        range = CONFIG.FLASHLIGHT_RANGE * zoom;
+        const valid = origin && Number.isFinite(origin.x) && Number.isFinite(origin.y)
+          && Number.isFinite(angle) && Number.isFinite(zoom) && zoom > 0
+          && Number.isFinite(range) && range > 0 && Number.isFinite(halfAngle);
+        if (!valid) return; // omitir máscara noche/linterna con valores inválidos
+      }
 
       if (!this._lightCanvas) {
         this._lightCanvas = document.createElement('canvas');
@@ -1903,26 +2191,22 @@
       const lctx = this._lightCtx;
       if (!lctx) return;
 
-      const w = Math.ceil(view.width);
-      const h = Math.ceil(view.height);
       if (this._lightCanvas.width !== w || this._lightCanvas.height !== h) {
         this._lightCanvas.width = w;
         this._lightCanvas.height = h;
       }
+      if (!(this._lightCanvas.width > 0 && this._lightCanvas.height > 0)) return;
 
       lctx.setTransform(1, 0, 0, 1, 0, 0);
+      lctx.globalCompositeOperation = 'source-over';
       lctx.clearRect(0, 0, w, h);
-      lctx.fillStyle = 'rgba(3, 7, 16, ' + ambientAlpha.toFixed(3) + ')';
+      lctx.fillStyle = 'rgba(3, 7, 16, ' + Math.max(0, Math.min(1, ambientAlpha)).toFixed(3) + ')';
       lctx.fillRect(0, 0, w, h);
 
+      let maskOk = true;
       if (active) {
-        const origin = this.worldToScreen(player.x, player.y);
-        const angle = this.getAimAngle();
-        const zoom = this.getZoom();
-        const range = CONFIG.FLASHLIGHT_RANGE * zoom;
-        const halfAngle = CONFIG.FLASHLIGHT_ANGLE;
-
-        lctx.globalCompositeOperation = 'destination-out';
+        try {
+          lctx.globalCompositeOperation = 'destination-out';
 
         // Halo suave alrededor de Andrés
         const halo = lctx.createRadialGradient(origin.x, origin.y, 6, origin.x, origin.y, range * 0.28);
@@ -1968,9 +2252,19 @@
         ctx.closePath();
         ctx.fill();
         ctx.restore();
+        } catch (err) {
+          // Máscara inválida: descartar el recorte oscuro en vez de tapar la escena
+          console.warn('[Red Star] Máscara de noche/linterna omitida:', err && err.message);
+          maskOk = false;
+        } finally {
+          lctx.globalCompositeOperation = 'source-over';
+        }
+        if (!maskOk) {
+          lctx.clearRect(0, 0, w, h);
+        }
       }
 
-      ctx.drawImage(this._lightCanvas, 0, 0, w, h);
+      if (maskOk) ctx.drawImage(this._lightCanvas, 0, 0, w, h);
     },
 
     drawObservationFrame(view) {

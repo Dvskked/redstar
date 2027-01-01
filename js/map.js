@@ -54,19 +54,518 @@
   const CIVIL_SKINS = ['#e0bfa2', '#cfa383', '#b98a68', '#f0d2b8', '#9c7254'];
   const CIVIL_HAIRS = ['#171920', '#2c211c', '#4a3426', '#6b5640', '#1d2430', '#8b7a68'];
 
+  // ----------------------------------------------------------
+  // BUCARAMANGA GEOGRÁFICA (12000 x 9600)
+  // Ejes diferenciados (Cra 15, Cra 27/Ak 27, Cra 33, Cl 9,
+  // Cl 32/34/35/36, Cl 45, Cl 56, Cl 70), centro histórico denso,
+  // Cabecera/Sotomayor amplia, corredores verdes, Viaducto Provincial
+  // al suroccidente y vía elevada a Morrorico/Pamplona al oriente.
+  // ----------------------------------------------------------
+  const CITY_WIDTH = 12000;
+  const CITY_HEIGHT = 9600;
+
+  // x / y = borde superior-izquierdo de la calzada; width = ancho real
+  const VERTICAL_ROADS = [
+    { name: 'Carrera 7 · Girón', x: 800, width: 84 },
+    { name: 'Carrera 15 · Centro Histórico', x: 2480, width: 100 },
+    { name: 'Carrera 21', x: 3560, width: 84 },
+    { name: 'Carrera 27 (Ak 27)', x: 4680, width: 124 },
+    { name: 'Carrera 33', x: 5960, width: 112 },
+    { name: 'Avenida 42 · Cabecera', x: 7860, width: 120 },
+    { name: 'Carrera 48', x: 9300, width: 92 },
+    { name: 'Vía Morrorico · Pamplona', x: 10800, width: 104 }
+  ].map((r) => Object.assign(r, { center: r.x + r.width / 2 }));
+
+  const HORIZONTAL_ROADS = [
+    { name: 'Calle 9 · UIS', y: 1420, width: 96 },
+    { name: 'Calle 15 · Enlace Norte', y: 2280, width: 88 },
+    { name: 'Calle 26', y: 3120, width: 92 },
+    { name: 'Calle 32', y: 3980, width: 104 },
+    { name: 'Calle 34', y: 4260, width: 84 },
+    { name: 'Calle 35', y: 4520, width: 80 },
+    { name: 'Calle 36', y: 4780, width: 88 },
+    { name: 'Calle 45', y: 5660, width: 112 },
+    { name: 'Calle 56', y: 6760, width: 104 },
+    { name: 'Calle 70', y: 8020, width: 116 },
+    { name: 'Calle 103 · Sur', y: 9080, width: 96 }
+  ].map((r) => Object.assign(r, { center: r.y + r.width / 2 }));
+
+  // Corredores elevados (tráfico en ambos sentidos, no transitables a pie)
+  const ELEVATED_SEGMENTS = [
+    { id: 'viaducto_provincial', name: 'Viaducto Provincial', x1: 120, y1: 7780, x2: 4400, y2: 9480, width: 104 },
+    { id: 'via_morrorico', name: 'Vía elevada a Morrorico / Pamplona', x1: 8800, y1: 960, x2: 11920, y2: 5600, width: 112 }
+  ];
+
+  const CATEGORY_COLORS = {
+    'Educación': '#8dffa8',
+    'Salud': '#ff7b7b',
+    'Parques': '#6fd39b',
+    'Comercio': '#ffd966',
+    'Nocturna': '#ff9ad5',
+    'Miradores': '#c9a7ff',
+    'Casos/DIB': '#6fe7ff',
+    'Cultura': '#e8c79a'
+  };
+
+  function seeded(seed) {
+    const v = Math.sin(seed * 12.9898 + 78.233) * 43758.5453;
+    return v - Math.floor(v);
+  }
+
+  function xSpan(col) {
+    const x0 = col === 0 ? 32 : VERTICAL_ROADS[col - 1].x + VERTICAL_ROADS[col - 1].width;
+    const x1 = col === VERTICAL_ROADS.length ? CITY_WIDTH - 32 : VERTICAL_ROADS[col].x;
+    return { x: x0, w: x1 - x0 };
+  }
+  function ySpan(row) {
+    const y0 = row === 0 ? 32 : HORIZONTAL_ROADS[row - 1].y + HORIZONTAL_ROADS[row - 1].width;
+    const y1 = row === HORIZONTAL_ROADS.length ? CITY_HEIGHT - 32 : HORIZONTAL_ROADS[row].y;
+    return { y: y0, h: y1 - y0 };
+  }
+  function blockBounds(col, row) {
+    const xs = xSpan(col);
+    const ys = ySpan(row);
+    return { x: xs.x, y: ys.y, w: xs.w, h: ys.h };
+  }
+  function blockIndexOf(x, y) {
+    let col = 0, row = 0;
+    for (let i = 0; i < VERTICAL_ROADS.length; i++) {
+      if (x >= VERTICAL_ROADS[i].x + VERTICAL_ROADS[i].width) col = i + 1;
+    }
+    for (let j = 0; j < HORIZONTAL_ROADS.length; j++) {
+      if (y >= HORIZONTAL_ROADS[j].y + HORIZONTAL_ROADS[j].width) row = j + 1;
+    }
+    return [col, row];
+  }
+  function sidewalkWidth(b) {
+    // Centro Histórico: andenes angostos y manzanas compactas
+    if (b.x > 2400 && b.x < 6100 && b.y > 3900 && b.y < 5700) return 22;
+    // Cabecera / Sotomayor: andenes amplios y corredores verdes
+    if (b.x > 6000 && b.y > 3200 && b.y < 8100) return 34;
+    return 28;
+  }
+
+  // ----------------------------------------------------------
+  // 45 lugares geográficos + 7 puntos del Caso 1 / DIB
+  // Cada sitio define su manzana edificable y su marcador.
+  // ----------------------------------------------------------
+  const SITES = [
+    // --- Caso 1 / infraestructura investigativa ---
+    { name: 'Sede DIB', short: 'DIB', category: 'Casos/DIB', marker: [1430, 560],
+      rect: [1200, 420, 460, 280], type: 'building', label: 'Sede DIB', color: '#2b4f76',
+      door: 'door_dib', doorX: 1420, doorY: 704, doorSpawn: 'fromDIB' },
+    { name: 'Casa de Andrés', short: 'Casa Andrés', category: 'Casos/DIB', marker: [1470, 1760],
+      rect: [1300, 1640, 340, 240], type: 'building', label: 'Casa de Andrés', color: '#4b3e52',
+      door: 'door_casa_andres', doorX: 1460, doorY: 1884, doorSpawn: 'fromCasaAndres' },
+    { name: 'Estación de tren', short: 'Estación', category: 'Casos/DIB', marker: [360, 5200],
+      rect: [140, 5080, 440, 250], type: 'building', label: 'Estación de tren', color: '#3f5464',
+      door: 'door_estacion', doorX: 340, doorY: 5334, doorSpawn: 'fromEstacion' },
+    { name: 'Aeropuerto', short: 'Aeropuerto', category: 'Casos/DIB', marker: [380, 6100],
+      rect: [120, 5960, 520, 300], type: 'building', label: 'Aeropuerto', color: '#354c63',
+      door: 'door_aeropuerto', doorX: 360, doorY: 6264, doorSpawn: 'fromAeropuerto' },
+    { name: 'Bar El Ámbar', short: 'Bar El Ámbar', category: 'Casos/DIB', marker: [5450, 5100],
+      rect: [5260, 4980, 380, 240], type: 'building', label: 'Bar El Ámbar', color: '#5a3a34',
+      door: 'door_bar', doorX: 5440, doorY: 5224, doorSpawn: 'fromBar' },
+    { name: 'Casa del sospechoso', short: 'Casa sospechoso', category: 'Casos/DIB', marker: [11340, 6160],
+      rect: [11080, 6020, 520, 280], type: 'building', label: 'Casa del sospechoso', color: '#5a4636',
+      door: 'door_casa_sospechoso', doorX: 11320, doorY: 6304, doorSpawn: 'fromCasaSospechoso' },
+    { name: 'Concesionario', short: 'Concesionario', category: 'Casos/DIB', marker: [1810, 2650],
+      rect: [1580, 2520, 460, 260], type: 'building', label: 'Concesionario', color: '#5b5038',
+      shop: true },
+
+    // --- Norte / Nororiente ---
+    { name: 'UIS · Universidad Industrial de Santander', short: 'UIS · Ak 27 #Cl 9', category: 'Educación',
+      marker: [5380, 700], rect: [4920, 160, 920, 1080], type: 'campus', label: 'UIS · CAMPUS PRINCIPAL', color: '#3f7d55' },
+    { name: 'Estadio Américo Montanini', short: 'Estadio A. Montanini', category: 'Parques',
+      marker: [4160, 1890], rect: [3740, 1560, 840, 660], type: 'stadium', label: 'ESTADIO AMÉRICO MONTANINI' },
+    { name: 'SENA principal', short: 'SENA Principal', category: 'Educación',
+      marker: [5380, 1890], rect: [4920, 1560, 920, 660], type: 'campus', label: 'SENA · FORMACIÓN PRINCIPAL', color: '#4d8a3a' },
+
+    // --- Centro / García Rovira / Mejoras Públicas ---
+    { name: 'Parque Principal García Rovira', short: 'Parque García Rovira', category: 'Parques',
+      marker: [3070, 5260], rect: [2660, 4980, 820, 560], type: 'park', label: 'PARQUE GARCÍA ROVIRA' },
+    { name: 'Catedral de la Sagrada Familia', short: 'Catedral Sagrada Familia', category: 'Cultura',
+      marker: [1940, 5190], rect: [1700, 4980, 480, 420], type: 'church', label: 'CATEDRAL SAGRADA FAMILIA', color: '#6b647a' },
+    { name: 'Parroquia San Laureano', short: 'Parroquia San Laureano', category: 'Cultura',
+      marker: [3000, 4690], rect: [2680, 4620, 640, 140], type: 'church', label: 'PARROQUIA SAN LAUREANO', color: '#736477' },
+    { name: 'Barrio Mejoras Públicas', short: 'Mejoras Públicas', category: 'Cultura',
+      marker: [1680, 6260], rect: [1200, 6000, 960, 600], type: 'plaza', label: 'BARRIO MEJORAS PÚBLICAS' },
+    { name: 'UAN · Cl 32 #27-63', short: 'UAN', category: 'Educación',
+      marker: [5160, 3730], rect: [4900, 3540, 520, 380], type: 'building', label: 'UAN · Cl 32 #27-63', color: '#3e5f78' },
+    { name: 'Los Comuneros · Ak 27 #30-15', short: 'Los Comuneros', category: 'Educación',
+      marker: [4340, 3530], rect: [4100, 3320, 480, 420], type: 'building', label: 'LOS COMUNEROS · Ak 27', color: '#486377' },
+    { name: 'Hospital Universitario de Santander', short: 'HUS · Cra 33', category: 'Salud',
+      marker: [6460, 3540], rect: [6120, 3260, 680, 560], type: 'hospital', label: 'HOSPITAL UNIVERSITARIO', color: '#6a4652',
+      door: 'door_hospital', doorX: 6460, doorY: 3824, doorSpawn: 'fromHospital' },
+    { name: 'Megamall · Cra 33 #29-15', short: 'Megamall', category: 'Comercio',
+      marker: [5680, 3490], rect: [5460, 3260, 440, 460], type: 'building', label: 'MEGAMALL', color: '#8a6e42' },
+    { name: 'Discoteca Calison', short: 'Calison', category: 'Nocturna',
+      marker: [1300, 4690], rect: [1020, 4620, 560, 140], type: 'building', label: 'DISCOTECA CALISON', color: '#69405a' },
+    { name: 'El Manicomio', short: 'El Manicomio', category: 'Nocturna',
+      marker: [4140, 5230], rect: [3800, 5000, 680, 460], type: 'building', label: 'EL MANICOMIO', color: '#6c3c4c' },
+
+    // --- Cabecera / Sotomayor / Oriente ---
+    { name: 'Parque San Pío', short: 'Parque San Pío', category: 'Parques',
+      marker: [6740, 5250], rect: [6300, 4960, 880, 580], type: 'park', label: 'PARQUE SAN PÍO' },
+    { name: 'Clínica de Urgencias Bucaramanga', short: 'Clínica Urgencias', category: 'Salud',
+      marker: [6470, 6050], rect: [6160, 5840, 620, 420], type: 'hospital', label: 'CLÍNICA DE URGENCIAS', color: '#6b4a54' },
+    { name: 'Clínica Chicamocha', short: 'Clínica Chicamocha', category: 'Salud',
+      marker: [6480, 7170], rect: [6200, 6960, 560, 420], type: 'hospital', label: 'CLÍNICA CHICAMOCHA', color: '#5d4c60' },
+    { name: 'Clínica San Luis', short: 'Clínica San Luis', category: 'Salud',
+      marker: [7310, 7180], rect: [7000, 6960, 620, 440], type: 'hospital', label: 'CLÍNICA SAN LUIS', color: '#5c5568' },
+    { name: 'La Quinta CC', short: 'La Quinta CC', category: 'Comercio',
+      marker: [8560, 3570], rect: [8100, 3280, 920, 580], type: 'building', label: 'LA QUINTA CENTRO COMERCIAL', color: '#867146' },
+    { name: 'CC Cabecera 4ta Etapa', short: 'CC Cabecera 4ta', category: 'Comercio',
+      marker: [8640, 6160], rect: [8160, 5900, 960, 520], type: 'building', label: 'CC CABECERA 4TA ETAPA', color: '#7c6b48' },
+    { name: 'Parque de los Leones', short: 'Parque de los Leones', category: 'Parques',
+      marker: [8980, 5240], rect: [8740, 4960, 480, 560], type: 'park', label: 'PARQUE DE LOS LEONES' },
+    { name: 'Parque Ecológico La Flora', short: 'Parque La Flora', category: 'Parques',
+      marker: [5370, 2730], rect: [4900, 2420, 940, 620], type: 'park', label: 'PARQUE ECOLÓGICO LA FLORA' },
+    { name: 'UNAB · Av 42 #48-11', short: 'UNAB · Av 42', category: 'Educación',
+      marker: [8340, 5250], rect: [8020, 4940, 640, 620], type: 'campus', label: 'UNAB · AV 42 #48-11', color: '#3c6f61' },
+    { name: 'Penelope', short: 'Penelope', category: 'Comercio',
+      marker: [8550, 4430], rect: [8200, 4360, 700, 140], type: 'building', label: 'PENELOPE', color: '#846449' },
+    { name: 'El Escondite Disco Bar', short: 'El Escondite', category: 'Nocturna',
+      marker: [8390, 7240], rect: [8120, 7060, 540, 360], type: 'building', label: 'EL ESCONDITE DISCO BAR', color: '#6a3e57' },
+    { name: 'Parque del Agua', short: 'Parque del Agua', category: 'Parques',
+      marker: [7380, 6250], rect: [7000, 5880, 760, 740], type: 'park', label: 'PARQUE DEL AGUA' },
+
+    // --- Sedes técnicas separadas de la UIS ---
+    { name: 'UDI · Universitaria de Investigación y Desarrollo', short: 'UDI', category: 'Educación',
+      marker: [4140, 480], rect: [3740, 220, 800, 520], type: 'building', label: 'UDI · INVESTIGACIÓN', color: '#7a4650' },
+    { name: 'SENA CSET', short: 'SENA CSET', category: 'Educación',
+      marker: [3070, 1890], rect: [2660, 1560, 820, 660], type: 'campus', label: 'SENA CSET', color: '#4d8a3a' },
+    { name: 'SENA Belleza', short: 'SENA Belleza', category: 'Educación',
+      marker: [3070, 2730], rect: [2660, 2420, 820, 620], type: 'campus', label: 'SENA BELLEZA', color: '#5d7f45' },
+
+    // --- Sur / Metropolitano / Bordes ---
+    { name: 'UDES · Cl 70 #55-210', short: 'UDES · Cl 70', category: 'Educación',
+      marker: [9000, 7430], rect: [8760, 6900, 480, 1060], type: 'campus', label: 'UDES · Cl 70 #55-210', color: '#3d6c72' },
+    { name: 'CC Cacique · Tv 93 #34-99', short: 'CC Cacique', category: 'Comercio',
+      marker: [10080, 6230], rect: [9500, 5880, 1160, 700], type: 'building', label: 'CC CACIQUE', color: '#8a7048' },
+    { name: 'Parque Las Cigarras', short: 'Parque Las Cigarras', category: 'Parques',
+      marker: [4160, 7410], rect: [3740, 6980, 840, 860], type: 'park', label: 'PARQUE LAS CIGARRAS' },
+    { name: 'La Chismosa · Puerta del Sol', short: 'La Chismosa', category: 'Comercio',
+      marker: [10050, 7300], rect: [9600, 7020, 900, 560], type: 'building', label: 'LA CHISMOSA · PUERTA DEL SOL', color: '#7d5c4b' },
+    { name: 'Barrio Chorreras de Don Juan', short: 'Chorreras de Don Juan', category: 'Cultura',
+      marker: [410, 7430], rect: [80, 6980, 660, 900], type: 'plaza', label: 'CHORRERAS DE DON JUAN' },
+    { name: 'Barrio Los Héroes', short: 'Barrio Los Héroes', category: 'Cultura',
+      marker: [1650, 7430], rect: [1000, 7000, 1300, 860], type: 'plaza', label: 'BARRIO LOS HÉROES' },
+    { name: 'Barrio Bucaramanga', short: 'Barrio Bucaramanga', category: 'Cultura',
+      marker: [3070, 7430], rect: [2640, 7000, 860, 860], type: 'plaza', label: 'BARRIO BUCARAMANGA' },
+    { name: 'Barrio Transición Sector 5 Norte', short: 'Transición Sector 5', category: 'Cultura',
+      marker: [5380, 7430], rect: [4880, 7000, 1000, 860], type: 'plaza', label: 'TRANSICIÓN SECTOR 5 NORTE' },
+    { name: 'CC UNICO Outlet · Cl 103', short: 'CC UNICO Outlet', category: 'Comercio',
+      marker: [10150, 8600], rect: [9600, 8220, 1100, 760], type: 'building', label: 'CC UNICO OUTLET · Cl 103', color: '#7c6b54' },
+    { name: 'UNAB Campus El Bosque', short: 'UNAB El Bosque', category: 'Educación',
+      marker: [8640, 8610], rect: [8100, 8240, 1080, 740], type: 'campus', label: 'UNAB · CAMPUS EL BOSQUE', color: '#3c6f61' },
+    { name: 'Cerro del Santísimo', short: 'Cerro del Santísimo', category: 'Miradores',
+      marker: [10130, 9370], rect: [9500, 9200, 1260, 340], type: 'park', label: 'CERRO DEL SANTÍSIMO' },
+    { name: 'Mirador Ciudad Bonita', short: 'Mirador Ciudad Bonita', category: 'Miradores',
+      marker: [11450, 7440], rect: [11000, 7000, 900, 880], type: 'park', label: 'MIRADOR CIUDAD BONITA' },
+    { name: 'Mirador Bucaramanga / Villa Joseia', short: 'Mirador Villa Joseia', category: 'Miradores',
+      marker: [11450, 8620], rect: [11000, 8240, 900, 760], type: 'park', label: 'MIRADOR BUCARAMANGA · VILLA JOSEIA' },
+    { name: 'Mirador Morrorico', short: 'Mirador Morrorico', category: 'Miradores',
+      marker: [11440, 5270], rect: [11000, 4960, 880, 620], type: 'park', label: 'MIRADOR MORRORICO' },
+    { name: 'Mirador Vía 66 Girón', short: 'Mirador Vía 66 Girón', category: 'Miradores',
+      marker: [410, 8620], rect: [100, 8240, 620, 760], type: 'park', label: 'MIRADOR VÍA 66 GIRÓN' }
+  ];
+
+  // Puntos sin edificio propio (accesos / corredores elevados)
+  const EXTRA_LANDMARKS = [
+    { name: 'Enlaces Norte · Cra 27', short: 'Enlaces Norte', category: 'Miradores',
+      x: 4742, y: 220 },
+    { name: 'Viaducto Provincial', short: 'Viaducto Provincial', category: 'Miradores',
+      x: 2300, y: 8660 }
+  ].map((l) => Object.assign({ color: CATEGORY_COLORS[l.category] }, l));
+
+  const LANDMARKS = SITES.map((s) => ({
+    name: s.name, short: s.short, category: s.category,
+    x: s.marker[0], y: s.marker[1],
+    color: CATEGORY_COLORS[s.category] || '#6fe7ff'
+  })).concat(EXTRA_LANDMARKS);
+
+  const SITE_BLOCKS = new Set(SITES.map((s) =>
+    blockIndexOf(s.rect[0] + s.rect[2] / 2, s.rect[1] + s.rect[3] / 2).join(',')));
+  const GREEN_BLOCKS = new Set(['0,0', '2,3', '5,2', '7,2', '8,0', '8,5', '0,11', '5,10', '3,10']);
+
+  function addParkTrees(decorations, p, seedBase) {
+    let i = 0;
+    for (let x = p.x + 60; x < p.x + p.w - 40; x += 120) {
+      for (let y = p.y + 60; y < p.y + p.h - 40; y += 120) {
+        i++;
+        const jx = (seeded(seedBase + i * 7) - 0.5) * 44;
+        const jy = (seeded(seedBase + i * 13) - 0.5) * 44;
+        if (seeded(seedBase + i + 31) > 0.28) {
+          decorations.push({ type: 'tree', x: x + jx, y: y + jy, r: 20 + seeded(seedBase + i) * 10 });
+        }
+      }
+    }
+  }
+
+  function buildCity() {
+    const obstacles = [
+      { x: 0, y: 0, w: CITY_WIDTH, h: 32, type: 'wall' },
+      { x: 0, y: CITY_HEIGHT - 32, w: CITY_WIDTH, h: 32, type: 'wall' },
+      { x: 0, y: 0, w: 32, h: CITY_HEIGHT, type: 'wall' },
+      { x: CITY_WIDTH - 32, y: 0, w: 32, h: CITY_HEIGHT, type: 'wall' }
+    ];
+    const decorations = [];
+
+    // Vías horizontales y verticales con anchos diferenciados
+    HORIZONTAL_ROADS.forEach((r) => {
+      decorations.push({ type: 'road', x: 0, y: r.y, w: CITY_WIDTH, h: r.width });
+      decorations.push({ type: 'lane', axis: 'h', x: 40, y: r.center, len: CITY_WIDTH - 80 });
+    });
+    VERTICAL_ROADS.forEach((r) => {
+      decorations.push({ type: 'road', x: r.x, y: 0, w: r.width, h: CITY_HEIGHT });
+      decorations.push({ type: 'lane', axis: 'v', x: r.center, y: 40, len: CITY_HEIGHT - 80 });
+    });
+
+    // Cebras y semáforos en cada intersección
+    VERTICAL_ROADS.forEach((v) => HORIZONTAL_ROADS.forEach((h) => {
+      decorations.push(
+        { type: 'crosswalk', x: v.x + 8, y: h.y - 34, w: v.width - 16, h: 28, axis: 'v' },
+        { type: 'crosswalk', x: v.x + 8, y: h.y + h.width + 6, w: v.width - 16, h: 28, axis: 'v' },
+        { type: 'crosswalk', x: v.x - 34, y: h.y + 8, w: 28, h: h.width - 16, axis: 'h' },
+        { type: 'crosswalk', x: v.x + v.width + 6, y: h.y + 8, w: 28, h: h.width - 16, axis: 'h' },
+        { type: 'light', x: v.x - 14, y: h.y - 16, axis: 'h' },
+        { type: 'light', x: v.x + v.width + 14, y: h.y + h.width + 16, axis: 'h' },
+        { type: 'light', x: v.x + v.width + 14, y: h.y - 16, axis: 'v' }
+      );
+    }));
+
+    // Manzanas: andenes de ancho variable + edificios irregulares / zonas verdes
+    for (let col = 0; col <= VERTICAL_ROADS.length; col++) {
+      for (let row = 0; row <= HORIZONTAL_ROADS.length; row++) {
+        const b = blockBounds(col, row);
+        const key = col + ',' + row;
+        const sw = sidewalkWidth(b);
+        if (GREEN_BLOCKS.has(key)) {
+          const p = { x: b.x + sw, y: b.y + sw, w: b.w - sw * 2, h: b.h - sw * 2 };
+          decorations.push({ type: 'park', x: p.x, y: p.y, w: p.w, h: p.h });
+          addParkTrees(decorations, p, col * 401 + row * 97);
+          continue;
+        }
+        decorations.push({ type: 'sidewalk', x: b.x, y: b.y, w: b.w, h: b.h, sw });
+        if (SITE_BLOCKS.has(key)) continue;
+
+        const innerX = b.x + sw + 10;
+        const innerY = b.y + sw + 10;
+        const innerW = b.w - (sw + 10) * 2;
+        const innerH = b.h - (sw + 10) * 2;
+        if (innerW > 120 && innerH > 90) {
+          const seed = col * 131 + row * 47;
+          const splitX = innerW > 1150 ? 3 : (innerW > 620 ? 2 : 1);
+          const splitY = innerH > 560 ? 2 : 1;
+          const gap = 26;
+          const cellW = (innerW - gap * (splitX - 1)) / splitX;
+          const cellH = (innerH - gap * (splitY - 1)) / splitY;
+          for (let sx = 0; sx < splitX; sx++) {
+            for (let sy = 0; sy < splitY; sy++) {
+              const s = seed + sx * 11 + sy * 5;
+              if (seeded(s + 19) > 0.87) continue; // patio / vacío ocasional
+              const padX = 10 + Math.floor(seeded(s + 3) * Math.min(44, cellW * 0.18));
+              const padY = 10 + Math.floor(seeded(s + 7) * Math.min(44, cellH * 0.18));
+              obstacles.push({
+                x: Math.round(innerX + sx * (cellW + gap) + padX),
+                y: Math.round(innerY + sy * (cellH + gap) + padY),
+                w: Math.max(60, Math.round(cellW - padX * 2)),
+                h: Math.max(54, Math.round(cellH - padY * 2)),
+                type: 'building'
+              });
+            }
+          }
+        }
+        // Arbolado en andenes
+        for (let x = b.x + sw + 40; x < b.x + b.w - 40; x += 190) {
+          decorations.push({ type: 'tree', x, y: b.y + Math.round(sw * 0.45), r: 16 });
+          decorations.push({ type: 'tree', x: x + 70, y: b.y + b.h - Math.round(sw * 0.45), r: 16 });
+        }
+      }
+    }
+
+    // Sitios emblemáticos
+    SITES.forEach((s, idx) => {
+      const [x, y, w, h] = s.rect;
+      if (s.type === 'park' || s.type === 'campus' || s.type === 'plaza') {
+        decorations.push({ type: s.type, x, y, w, h, label: s.label || s.name });
+        if (s.type !== 'plaza') {
+          decorations.push(
+            { type: 'path', x: x + w / 2 - 18, y, w: 36, h },
+            { type: 'path', x, y: y + h / 2 - 18, w, h: 36 }
+          );
+          addParkTrees(decorations, { x, y, w, h }, idx * 101 + 17);
+        }
+        if (s.type === 'campus') {
+          obstacles.push({
+            x: x + 36, y: y + 36, w: Math.round(w * 0.4), h: Math.round(h * 0.3),
+            type: 'building', color: s.color || '#3f7d55', label: s.short
+          });
+        }
+      } else if (s.type === 'stadium') {
+        decorations.push({ type: 'stadium', x, y, w, h, label: s.label });
+        obstacles.push(
+          { x, y, w: 220, h: 24, type: 'wall' },
+          { x: x + w - 220, y, w: 220, h: 24, type: 'wall' },
+          { x, y: y + h - 24, w, h: 24, type: 'wall' },
+          { x, y, w: 24, h, type: 'wall' },
+          { x: x + w - 24, y, w: 24, h, type: 'wall' }
+        );
+      } else {
+        obstacles.push({
+          x, y, w, h, type: 'building', kind: s.type === 'hospital' ? 'hospital' : null,
+          color: s.color || null, label: s.label || s.name
+        });
+      }
+    });
+
+    // Corredores elevados (Viaducto Provincial y vía a Morrorico/Pamplona)
+    ELEVATED_SEGMENTS.forEach((seg) => {
+      decorations.push(Object.assign({ type: 'elevated' }, seg));
+    });
+
+    // Etiquetas de distritos, barrios y accesos sobre el lienzo
+    decorations.push(
+      { type: 'label', x: 1180, y: 100, text: 'LA ROSITA · SEDE DIB', large: true },
+      { type: 'label', x: 2600, y: 100, text: 'CABECERA NORTE · ENLACES CRA 27', large: true },
+      { type: 'label', x: 4900, y: 100, text: 'UIS · NORORIENTE', large: true },
+      { type: 'label', x: 120, y: 1550, text: 'ESTACIÓN DE TREN · OCCIDENTE', large: true },
+      { type: 'label', x: 2660, y: 1570, text: 'SENA CSET · BELLEZA', large: true },
+      { type: 'label', x: 1600, y: 2420, text: 'CONCESIONARIO · CRA 15', large: true },
+      { type: 'label', x: 2660, y: 3300, text: 'CENTRO HISTÓRICO · GARCÍA ROVIRA', large: true },
+      { type: 'label', x: 4900, y: 3300, text: 'UAN · LOS COMUNEROS · HUS · MEGAMALL', large: true },
+      { type: 'label', x: 1200, y: 4900, text: 'CATEDRAL · SAN LAUREANO · CALISON', large: true },
+      { type: 'label', x: 1200, y: 5880, text: 'MEJORAS PÚBLICAS', large: true },
+      { type: 'label', x: 6080, y: 4900, text: 'CABECERA DEL LLANO · SAN PÍO', large: true },
+      { type: 'label', x: 8000, y: 4900, text: 'UNAB · AV 42 · PARQUE DE LOS LEONES', large: true },
+      { type: 'label', x: 6080, y: 6900, text: 'SOTOMAYOR · CLÍNICAS · PARQUE DEL AGUA', large: true },
+      { type: 'label', x: 80, y: 6900, text: 'AEROPUERTO · VÍA 66 GIRÓN', large: true },
+      { type: 'label', x: 1000, y: 6900, text: 'LOS HÉROES · CHORRERAS DE DON JUAN', large: true },
+      { type: 'label', x: 3720, y: 6900, text: 'LAS CIGARRAS · TRANSICIÓN SECTOR 5', large: true },
+      { type: 'label', x: 8000, y: 6900, text: 'UDES · CL 70 · CABECERA SUR', large: true },
+      { type: 'label', x: 9400, y: 5880, text: 'ÁREA METROPOLITANA · CC CACIQUE · PUERTA DEL SOL', large: true },
+      { type: 'label', x: 9400, y: 8140, text: 'UNICO OUTLET · CERRO DEL SANTÍSIMO', large: true },
+      { type: 'label', x: 10940, y: 4900, text: 'MORRORICO · VÍA A PAMPLONA', large: true },
+      { type: 'label', x: 120, y: 7700, text: 'VIADUCTO PROVINCIAL · SUROCCIDENTE', large: true }
+    );
+
+    return { obstacles, decorations };
+  }
+
+  function buildRoadRects() {
+    const rects = [];
+    HORIZONTAL_ROADS.forEach((r) => rects.push({ x: 0, y: r.y, w: CITY_WIDTH, h: r.width }));
+    VERTICAL_ROADS.forEach((r) => rects.push({ x: r.x, y: 0, w: r.width, h: CITY_HEIGHT }));
+    return rects;
+  }
+  function buildCrosswalkRects() {
+    const rects = [];
+    VERTICAL_ROADS.forEach((v) => HORIZONTAL_ROADS.forEach((h) => {
+      rects.push({ x: v.x + 8, y: h.y - 34, w: v.width - 16, h: 28 });
+      rects.push({ x: v.x + 8, y: h.y + h.width + 6, w: v.width - 16, h: 28 });
+      rects.push({ x: v.x - 34, y: h.y + 8, w: 28, h: h.width - 16 });
+      rects.push({ x: v.x + v.width + 6, y: h.y + 8, w: 28, h: h.width - 16 });
+    }));
+    return rects;
+  }
+  const CITY_ROAD_RECTS = buildRoadRects();
+  const CITY_CROSSWALKS = buildCrosswalkRects();
+
+  function pointInRect(x, y, r) {
+    return x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h;
+  }
+  function distToSegment(px, py, seg) {
+    const dx = seg.x2 - seg.x1;
+    const dy = seg.y2 - seg.y1;
+    const l2 = dx * dx + dy * dy;
+    let t = l2 ? ((px - seg.x1) * dx + (py - seg.y1) * dy) / l2 : 0;
+    t = Math.max(0, Math.min(1, t));
+    return Math.hypot(px - (seg.x1 + t * dx), py - (seg.y1 + t * dy));
+  }
+  function isElevatedCarriage(x, y) {
+    for (let i = 0; i < ELEVATED_SEGMENTS.length; i++) {
+      if (distToSegment(x, y, ELEVATED_SEGMENTS[i]) <= ELEVATED_SEGMENTS[i].width / 2 + 4) return true;
+    }
+    return false;
+  }
+  function isRoadCarriage(x, y) {
+    for (let i = 0; i < CITY_ROAD_RECTS.length; i++) {
+      if (pointInRect(x, y, CITY_ROAD_RECTS[i])) return true;
+    }
+    return isElevatedCarriage(x, y);
+  }
+  function isCrosswalk(x, y) {
+    for (let i = 0; i < CITY_CROSSWALKS.length; i++) {
+      if (pointInRect(x, y, CITY_CROSSWALKS[i])) return true;
+    }
+    return false;
+  }
+  function isInsideBuilding(x, y) {
+    const obs = CITY_GEOMETRY.obstacles;
+    for (let i = 0; i < obs.length; i++) {
+      const b = obs[i];
+      if (b.type !== 'building') continue;
+      if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) return true;
+    }
+    return false;
+  }
+  function isPedWalkable(x, y, allowCrosswalk) {
+    if (x < 40 || y < 40 || x > CITY_WIDTH - 40 || y > CITY_HEIGHT - 40) return false;
+    if (isInsideBuilding(x, y)) return false;
+    if (isRoadCarriage(x, y)) return !!allowCrosswalk && isCrosswalk(x, y);
+    return true; // andenes, parques, plazas y corredores peatonales
+  }
+  function clampToWalkable(x, y) {
+    if (!isRoadCarriage(x, y) && isPedWalkable(x, y, false)) return { x, y };
+    for (let r = 10; r <= 180; r += 10) {
+      const pts = [[x + r, y], [x - r, y], [x, y + r], [x, y - r],
+        [x + r, y + r], [x - r, y + r], [x + r, y - r], [x - r, y - r]];
+      for (let i = 0; i < pts.length; i++) {
+        if (isPedWalkable(pts[i][0], pts[i][1], false)) return { x: pts[i][0], y: pts[i][1] };
+      }
+    }
+    return { x: 1440, y: 770 };
+  }
+  function randomSidewalkPoint(seed) {
+    for (let attempt = 0; attempt < 40; attempt++) {
+      const s = seed + attempt * 97;
+      const col = Math.floor(seeded(s + 1) * (VERTICAL_ROADS.length + 1));
+      const row = Math.floor(seeded(s + 2) * (HORIZONTAL_ROADS.length + 1));
+      const b = blockBounds(col, row);
+      const sw = Math.max(12, sidewalkWidth(b) - 10);
+      const side = Math.floor(seeded(s + 3) * 4);
+      let x, y;
+      if (seeded(s + 4) > 0.48) {
+        x = b.x + sw + seeded(s + 5) * Math.max(20, b.w - sw * 2);
+        y = b.y + sw + seeded(s + 6) * Math.max(20, b.h - sw * 2);
+      } else if (side === 0) { x = b.x + 12 + seeded(s + 5) * Math.max(10, b.w - 24); y = b.y + 12; }
+      else if (side === 1) { x = b.x + 12 + seeded(s + 5) * Math.max(10, b.w - 24); y = b.y + b.h - 12; }
+      else if (side === 2) { x = b.x + 12; y = b.y + 12 + seeded(s + 6) * Math.max(10, b.h - 24); }
+      else { x = b.x + b.w - 12; y = b.y + 12 + seeded(s + 6) * Math.max(10, b.h - 24); }
+      x = Math.round(x); y = Math.round(y);
+      if (isPedWalkable(x, y, false) && !isInsideBuilding(x, y)) return { x, y };
+    }
+    return { x: 1440, y: 770 };
+  }
+
+  const CITY_GEOMETRY = buildCity();
+
+  // ----------------------------------------------------------
   // Distritos con rumores y referencias para los peatones
+  // ----------------------------------------------------------
   const DISTRICTS = [
-    { name: 'Cabecera', x: 620, y: 32, w: 1800, h: 588, hint: 'La Sede del DIB queda al oriente, sobre la avenida que baja al Centro.', rumor: 'En Cabecera dicen que el DIB ha estado moviendo agentes toda la noche.' },
-    { name: 'Centro · Parque Santander', x: 2420, y: 620, w: 900, h: 800, hint: 'Parque Santander está en pleno Centro; sigue la carrera hasta el DIB.', rumor: 'Cerca de Parque Santander vieron a un hombre con una chaqueta oscura antes del crimen.' },
-    { name: 'San Pío', x: 4220, y: 1420, w: 900, h: 800, hint: 'San Pío está al sur del Centro; el Hospital Universitario sigue más abajo.', rumor: 'En San Pío comentan que una ambulancia pasó dos veces por la avenida.' },
-    { name: 'La Flora', x: 2420, y: 2220, w: 900, h: 800, hint: 'La Flora queda junto al Estadio Américo Montanini, hacia el oriente.', rumor: 'En La Flora nadie dormía: la gente hablaba del estadio y de la estrella roja.' },
-    { name: 'Estadio · Kennedy', x: 3320, y: 2220, w: 900, h: 1600, hint: 'El Estadio Américo Montanini tiene su acceso norte desde La Flora.', rumor: 'Los vendedores del estadio dicen que un tipo preguntó por Elena Vargas.' },
-    { name: 'Hospital · El Polo', x: 4220, y: 2220, w: 1800, h: 800, hint: 'El Hospital Universitario está en la manzana grande; su entrada da al sur.', rumor: 'En el Hospital Universitario llegó un herido sin identificación anoche.' },
-    { name: 'Cañaveral', x: 5120, y: 3020, w: 1280, h: 1000, hint: 'Cañaveral está al sureste; la casa del sospechoso tiene acceso por la avenida.', rumor: 'En Cañaveral hay un auto estacionado que nadie reclama desde el martes.' },
-    { name: 'Estación · Belén', x: 32, y: 1420, w: 1488, h: 800, hint: 'La Estación de tren queda al occidente, cerca del barrio Belén.', rumor: 'Un viajero de la estación dijo haber visto a Mateo salir con un maletín.' },
-    { name: 'La Rosita · DIB', x: 620, y: 32, w: 900, h: 588, hint: 'La Sede del DIB está al norte de la avenida principal.', rumor: 'Los agentes del DIB no han salido de reunión desde las diez.' },
-    { name: 'Bar El Ámbar', x: 5120, y: 620, w: 900, h: 800, hint: 'El Bar El Ámbar está en la esquina de Cabecera; pregunta por el informante.', rumor: 'El Bar El Ámbar cerró temprano, pero el informante todavía estaba adentro.' },
-    { name: 'Aeropuerto · Los Ángeles', x: 5120, y: 32, w: 1280, h: 588, hint: 'El Aeropuerto está al noreste, con control de seguridad en el interior.', rumor: 'En el aeropuerto revisaron un vuelo de salida antes de tiempo.' }
+    { name: 'La Rosita · Sede DIB', x: 884, y: 32, w: 1600, h: 1388, hint: 'La Sede del DIB está junto a la Cra 15, al norte del Centro.', rumor: 'En el DIB llevan toda la noche revisando los archivos del caso.' },
+    { name: 'Centro · García Rovira', x: 2480, y: 3980, w: 3500, h: 1700, hint: 'Parque García Rovira, la Catedral y los edificios de la Cl 32/36 quedan en el Centro.', rumor: 'Cerca de García Rovira vieron a un hombre con chaqueta oscura antes del crimen.' },
+    { name: 'Mejoras Públicas', x: 884, y: 5660, w: 1600, h: 1200, hint: 'Mejoras Públicas queda al suroccidente del Centro Histórico.', rumor: 'En Mejoras Públicas nadie vio nada, pero todos oyeron un auto frenar.' },
+    { name: 'Cabecera del Llano', x: 5960, y: 3980, w: 3340, h: 2780, hint: 'San Pío, La Quinta y la Av 42 forman el corazón de Cabecera.', rumor: 'En Cabecera comentan que una ambulancia pasó dos veces por la Cl 45.' },
+    { name: 'Sotomayor · Clínicas', x: 5960, y: 6760, w: 3340, h: 1260, hint: 'Las clínicas de Sotomayor y el Parque del Agua siguen hacia la Cl 70.', rumor: 'En Sotomayor llegó un herido sin identificación anoche.' },
+    { name: 'UIS · Nororiente', x: 4680, y: 32, w: 1300, h: 2280, hint: 'La UIS está en Ak 27 #Cl 9; el Estadio y el SENA principal siguen al sur.', rumor: 'Un estudiante de la UIS vio a Mateo cerca del estadio antes del crimen.' },
+    { name: 'Estación · Occidente', x: 32, y: 3980, w: 768, h: 2780, hint: 'La Estación de tren y el Aeropuerto quedan al occidente, hacia Girón.', rumor: 'Un viajero de la estación dijo haber visto a Mateo salir con un maletín.' },
+    { name: 'Bar El Ámbar', x: 4804, y: 4868, w: 1156, h: 792, hint: 'El Bar El Ámbar está en la zona de nocturna entre el Centro y Cabecera.', rumor: 'El Bar El Ámbar cerró temprano, pero el informante todavía estaba adentro.' },
+    { name: 'Sur · Cl 70', x: 2480, y: 6864, w: 3500, h: 1200, hint: 'Las Cigarras, Los Héroes y la Transición Sector 5 bordean la Cl 70.', rumor: 'En el sur hay un auto estacionado que nadie reclama desde el martes.' },
+    { name: 'Área Metropolitana', x: 9392, y: 5772, w: 2500, h: 3400, hint: 'CC Cacique, UNICO Outlet y el Cerro del Santísimo quedan al sureste.', rumor: 'En el Cerro del Santísimo dicen que se ve toda la ciudad desde arriba.' },
+    { name: 'Morrorico · Oriente', x: 10904, y: 2280, w: 1064, h: 3500, hint: 'La vía elevada sube a Morrorico y Pamplona desde la Av 42.', rumor: 'Un taxista de Morrorico asegura haber llevado al sospechoso esa noche.' }
   ];
 
   function districtAt(x, y) {
@@ -82,7 +581,7 @@
     const coatPair = CIVIL_COATS[Math.floor(seeded(seed * 3 + 1) * CIVIL_COATS.length)];
     const skin = CIVIL_SKINS[Math.floor(seeded(seed * 5 + 2) * CIVIL_SKINS.length)];
     const hair = CIVIL_HAIRS[Math.floor(seeded(seed * 7 + 3) * CIVIL_HAIRS.length)];
-    const opts = {
+    return {
       coat: coatPair[0],
       coatLight: coatPair[1],
       outline: base.outline,
@@ -96,357 +595,89 @@
       vest: !!base.vest,
       scale: 0.92 + seeded(seed * 19 + 7) * 0.14
     };
-    return opts;
   }
 
   /**
-   * Peatones de ambiente: 50 individuos con roles y rutas cortas sobre vías,
-   * andenes y parques (sin solaparse con edificios sólidos).
+   * Peatones de ambiente sobre andenes, parques y plazas de toda la ciudad
+   * (nunca sobre calzadas ni vías elevadas).
    */
   function buildPedestrians() {
     const list = [];
     let n = 0;
-    function add(role, x, y, patrol, axis) {
+    function add(role, x, y, patrol, axis, forcedName) {
+      const safe = isPedWalkable(x, y, false) ? { x: Math.round(x), y: Math.round(y) } : clampToWalkable(x, y);
       n++;
-      const district = districtAt(x, y);
-      const isStory = false;
+      const district = districtAt(safe.x, safe.y);
       const names = {
-        civil: 'Peatón', policia: 'Policía', vendedor: 'Vendedor',
+        civil: 'Peaton', policia: 'Policia', vendedor: 'Vendedor',
         sospechoso: 'Sospechoso', testigo: 'Testigo'
       };
       list.push({
         id: 'peaton_' + n,
-        name: names[role] || 'Peatón',
+        name: forcedName || (names[role] || 'Peaton'),
         role,
         district: district.name,
         rumor: district.rumor,
         hint: district.hint,
-        x, y,
+        x: safe.x, y: safe.y,
+        originX: safe.x, originY: safe.y,
         angle: axis === 'y' ? (seeded(n * 23) > 0.5 ? Math.PI / 2 : -Math.PI / 2) : (seeded(n * 29) > 0.5 ? 0 : Math.PI),
         patrol,
         patrolAxis: axis || 'x',
         patrolPhase: seeded(n * 31) * Math.PI * 2,
         opts: pedestrianStyle(n, role),
         ambient: true,
-        storyNpc: isStory
+        ambientIndex: n,
+        storyNpc: false
       });
     }
 
-    // Policías en puntos clave (pocos, con patrullaje)
-    add('policia', 670, 675, 70, 'x');
-    add('policia', 2470, 1475, 80, 'x');
-    add('policia', 4320, 2275, 60, 'y');
-    add('policia', 3320, 2275, 70, 'x');
-    add('policia', 5120, 3075, 65, 'y');
+    // Policías en ejes y puntos clave
+    add('policia', 1440, 1020, 46, 'x');
+    add('policia', 4742, 3900, 52, 'x');
+    add('policia', 7920, 5700, 48, 'y');
+    add('policia', 2530, 4100, 44, 'y');
+    add('policia', 6016, 6750, 46, 'x');
+    add('policia', 9346, 8130, 40, 'y');
 
-    // Vendedores en esquinas y puestos (estacionarios)
-    add('vendedor', 602, 1470, 0, 'x');
-    add('vendedor', 1502, 620, 0, 'x');
-    add('vendedor', 2402, 1460, 0, 'x');
-    add('vendedor', 3302, 2260, 0, 'x');
-    add('vendedor', 3740, 2325, 0, 'x'); // acceso al Estadio
-    add('vendedor', 4202, 3060, 0, 'x');
-    add('vendedor', 5102, 1470, 0, 'x');
+    // Vendedores en andenes y zonas comerciales
+    add('vendedor', 1420, 2520, 0, 'x');
+    add('vendedor', 4742, 2300, 0, 'x');
+    add('vendedor', 6016, 3900, 0, 'x');
+    add('vendedor', 7920, 4860, 0, 'x');
+    add('vendedor', 6016, 5700, 0, 'x');
+    add('vendedor', 2530, 5700, 0, 'x');
+    add('vendedor', 9346, 6200, 0, 'x');
 
-    // Sospechosos y testigos sueltos (conectados con la atmósfera del caso)
-    add('sospechoso', 1940, 330, 25, 'x');
-    add('sospechoso', 5520, 1270, 20, 'x');
-    add('sospechoso', 4760, 2880, 25, 'x');
-    add('testigo', 2920, 1040, 22, 'x');
-    add('testigo', 4700, 2270, 20, 'x');
-    add('testigo', 3650, 3050, 24, 'x');
+    // Sospechosos y testigos sueltos
+    add('sospechoso', 6600, 5560, 18, 'x');
+    add('sospechoso', 5560, 5460, 16, 'x');
+    add('sospechoso', 11200, 6540, 18, 'x');
+    add('testigo', 3070, 5580, 18, 'x');
+    add('testigo', 6740, 5560, 16, 'x');
+    add('testigo', 6460, 3950, 18, 'x');
 
-    // Civiles sobre carreras, avenidas, andenes y parques (hasta 50)
-    const roadSpots = [
-      [670, 320, 'y'], [670, 900, 'y'], [670, 1700, 'y'], [670, 2600, 'y'], [670, 3500, 'y'], [670, 4300, 'y'],
-      [1570, 320, 'y'], [1570, 980, 'y'], [1570, 1800, 'y'], [1570, 2700, 'y'], [1570, 3500, 'y'], [1570, 4300, 'y'],
-      [2470, 320, 'y'], [2470, 1050, 'y'], [2470, 1850, 'y'], [2470, 2700, 'y'], [2470, 3500, 'y'], [2470, 4300, 'y'],
-      [3370, 320, 'y'], [3370, 1050, 'y'], [3370, 1850, 'y'], [3370, 2700, 'y'], [3370, 3500, 'y'], [3370, 4300, 'y'],
-      [4270, 320, 'y'], [4270, 1050, 'y'], [4270, 1850, 'y'], [4270, 2700, 'y'], [4270, 3500, 'y'], [4270, 4300, 'y'],
-      [5170, 320, 'y'], [5170, 1050, 'y'], [5170, 1850, 'y'], [5170, 2700, 'y'], [5170, 3500, 'y'], [5170, 4300, 'y'],
-      [6070, 900, 'y'], [6070, 2600, 'y'], [6070, 4300, 'y'],
-      [1000, 675, 'x'], [1900, 675, 'x'], [2800, 675, 'x'], [4600, 675, 'x'], [5500, 675, 'x'],
-      [1000, 1475, 'x'], [1900, 1475, 'x'], [3000, 1475, 'x'], [3900, 1475, 'x'], [4800, 1475, 'x'], [5600, 1475, 'x'],
-      [1000, 2275, 'x'], [1900, 2275, 'x'], [3000, 2275, 'x'], [3900, 2275, 'x'], [4800, 2275, 'x'], [5600, 2275, 'x'],
-      [1000, 3075, 'x'], [1900, 3075, 'x'], [3000, 3075, 'x'], [3900, 3075, 'x'], [4800, 3075, 'x'], [5600, 3075, 'x'],
-      [1000, 3875, 'x'], [1900, 3875, 'x'], [3000, 3875, 'x'], [3900, 3875, 'x'], [4800, 3875, 'x'], [5600, 3875, 'x'],
-      [1900, 320, 'x'], [2900, 1050, 'x'], [4700, 1710, 'x'], [5600, 2550, 'x'], [2900, 2650, 'x']
-    ];
-    // Ampliación oriental y sur: van primero para que la zona nueva tenga vida
-    roadSpots.unshift(
-      [6970, 320, 'y'], [6970, 1900, 'y'], [6970, 3400, 'y'], [6970, 5100, 'y'],
-      [6500, 675, 'x'], [7400, 2275, 'x'], [6500, 3875, 'x'], [2900, 4675, 'x'], [6500, 4675, 'x'], [1000, 4675, 'x']
-    );
-    for (let i = 0; i < roadSpots.length && n < 66; i++) {
-      const s = roadSpots[i];
-      add('civil', s[0], s[1], 22 + Math.floor(seeded(i * 41 + 9) * 36), s[2]);
+    // Civiles ambientales repartidos por toda la manzana (pool para densidad)
+    const TOTAL_AMBIENT = 90;
+    function safePatrol(x, y, axis, desired) {
+      let neg = 0, pos = 0;
+      for (let d = 4; d <= desired; d += 4) {
+        const a = axis === 'x' ? x - d : y - d;
+        const b = axis === 'x' ? x + d : y + d;
+        if (neg === d - 4 && isPedWalkable(axis === 'x' ? a : x, axis === 'x' ? y : a, false)) neg = d;
+        if (pos === d - 4 && isPedWalkable(axis === 'x' ? b : x, axis === 'x' ? y : b, false)) pos = d;
+      }
+      return Math.max(4, Math.min(neg, pos, desired));
+    }
+    for (let i = 0; i < TOTAL_AMBIENT; i++) {
+      const p = randomSidewalkPoint(i * 53 + 7);
+      const axis = seeded(i * 41 + 9) > 0.5 ? 'x' : 'y';
+      const desired = 14 + Math.floor(seeded(i * 67 + 3) * 34);
+      add('civil', p.x, p.y, safePatrol(p.x, p.y, axis, desired), axis);
     }
     return list;
   }
 
-  // ----------------------------------------------------------
-  // CIUDAD UNIFICADA: BUCARAMANGA (6400 x 4800)
-  // Carreras y avenidas anchas, manzanas reales con andenes y
-  // distritos/landmarks etiquetados directamente en el canvas.
-  // ----------------------------------------------------------
-  const CITY_WIDTH = 8000;
-  const CITY_HEIGHT = 5800;
-  const CARRERAS_X = [620, 1520, 2420, 3320, 4220, 5120, 6020, 6920]; // ancho 100
-  const AVENIDAS_Y = [620, 1420, 2220, 3020, 3820, 4620]; // ancho 110
-  const ROAD_W = 100;
-  const ROAD_H = 110;
-
-  function blockBounds(col, row) {
-    const x0 = col === 0 ? 32 : CARRERAS_X[col - 1] + ROAD_W;
-    const x1 = col === CARRERAS_X.length ? CITY_WIDTH - 32 : CARRERAS_X[col];
-    const y0 = row === 0 ? 32 : AVENIDAS_Y[row - 1] + ROAD_H;
-    const y1 = row === AVENIDAS_Y.length ? CITY_HEIGHT - 32 : AVENIDAS_Y[row];
-    return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
-  }
-
-  function seeded(seed) {
-    const v = Math.sin(seed * 12.9898 + 78.233) * 43758.5453;
-    return v - Math.floor(v);
-  }
-
-  // Edificios emblemáticos por manzana ("col,row")
-  const LANDMARK_BUILDINGS = {
-    '1,0': [
-      { x: 820, y: 120, w: 340, h: 250, type: 'building', label: 'Sede DIB' },
-      { x: 1240, y: 140, w: 210, h: 220, type: 'building' }
-    ],
-    '0,1': [
-      { x: 140, y: 860, w: 300, h: 230, type: 'building', label: 'Casa de Andrés' }
-    ],
-    '0,2': [
-      { x: 140, y: 1620, w: 340, h: 240, type: 'building', label: 'Estación de tren' },
-      { x: 500, y: 1680, w: 80, h: 180, type: 'building' }
-    ],
-    '5,0': [
-      { x: 4460, y: 180, w: 420, h: 220, type: 'building', label: 'Concesionario' }
-    ],
-    '6,0': [
-      { x: 5320, y: 120, w: 520, h: 240, type: 'building', label: 'Aeropuerto' }
-    ],
-    '6,1': [
-      { x: 5340, y: 860, w: 340, h: 230, type: 'building', label: 'Bar El Ámbar' }
-    ],
-    '5,2': [
-      { x: 4360, y: 1610, w: 300, h: 180, type: 'building', label: 'Parroquia San Pío' },
-      { x: 4740, y: 1610, w: 260, h: 180, type: 'building' }
-    ],
-    '6,2': [
-      { x: 5340, y: 1620, w: 560, h: 220, type: 'building', label: 'Clínicas' }
-    ],
-    '5,3': [
-      { x: 4420, y: 2410, w: 600, h: 400, type: 'building', kind: 'hospital', label: 'HOSPITAL UNIVERSITARIO' }
-    ],
-    '6,4': [
-      { x: 5380, y: 3260, w: 360, h: 240, type: 'building', label: 'Casa del sospechoso' }
-    ]
-  };
-
-  // Manzanas especiales sin edificios genéricos (parques, estadio, hospital)
-  const SPECIAL_BLOCKS = new Set([
-    '1,0', '0,1', '2,0', '3,1', '0,2', '5,0', '6,0', '6,1',
-    '5,2', '6,2', '4,3', '5,3', '6,4',
-    '3,0', '4,0', '4,1', '7,0', '7,4', '8,3', '7,5'
-  ]);
-
-  // Campus universitarios y puntos metropolitanos (bloques sólidos con color propio)
-  const campusB = (x, y, w, h, color, label) => ({ x, y, w, h, color, label, type: 'building' });
-  const CAMPUSES = [
-    { block: '3,0', name: 'UIS · Universidad Industrial de Santander', buildings: [
-      campusB(2580, 90, 290, 150, '#3f7d55', 'UIS · Biblioteca'), campusB(2950, 90, 300, 150, '#3f7d55', 'UIS'),
-      campusB(2580, 360, 230, 180, '#4c6f5c'), campusB(3020, 360, 230, 180, '#4c6f5c', 'UIS · Ingenierías')] },
-    { block: '4,0', name: 'UDI · Universitaria de Investigación y Desarrollo', buildings: [
-      campusB(3490, 100, 300, 190, '#8a4650', 'UDI'), campusB(3870, 100, 280, 190, '#7a4a55'),
-      campusB(3620, 380, 400, 150, '#8a4650', 'UDI · Laboratorios')] },
-    { block: '4,1', name: 'SENA · Centro de formación', buildings: [
-      campusB(3490, 800, 320, 200, '#4d8a3a', 'SENA'), campusB(3890, 800, 260, 200, '#4d8a3a'),
-      campusB(3490, 1130, 660, 190, '#5d7f45', 'SENA · Talleres')] },
-    { block: '7,0', name: 'UTS · Unidades Tecnológicas de Santander', buildings: [
-      campusB(6190, 100, 310, 200, '#356a9a', 'UTS'), campusB(6580, 100, 270, 200, '#356a9a'),
-      campusB(6300, 390, 440, 140, '#47668a', 'UTS · Aulas')] },
-    { block: '7,4', name: 'Cañaveral · Centro comercial', buildings: [
-      campusB(6200, 3220, 640, 330, '#8a7440', 'CENTRO COMERCIAL CAÑAVERAL')] },
-    { block: '8,3', name: 'Terminal Metropolitana', buildings: [
-      campusB(7100, 2430, 700, 260, '#6a5c86', 'TERMINAL METROPOLITANA')] }
-  ];
-
-  const LANDMARKS = [
-    ['Sede DIB', 'DIB', 990, 250, '#6fe7ff'], ['Casa de Andrés', 'Casa de Andrés', 290, 975, '#ff8b8b'],
-    ['Bar El Ámbar', 'Bar El Ámbar', 5510, 975, '#ffb87a'], ['Estación de tren', 'Estación', 310, 1740, '#9ad0a8'],
-    ['Aeropuerto', 'Aeropuerto', 5580, 240, '#8fd3ff'], ['Casa del sospechoso', 'Casa sospechoso', 5560, 3380, '#ffd38a'],
-    ['Parque Santander', 'Parque Santander', 2920, 1060, '#6fd39b'], ['Parque de las Palmas', 'Cabecera', 2020, 330, '#6fd39b'],
-    ['Estadio Américo Montanini', 'Estadio A. Montanini', 3820, 2660, '#8fe7a8'],
-    ['Hospital Universitario', 'Hospital Univ.', 4720, 2610, '#ff7b7b'],
-    ['UIS', 'UIS', 2920, 300, '#8dffa8'], ['UDI', 'UDI', 3820, 320, '#ff9ca8'], ['SENA', 'SENA', 3820, 1065, '#b7f27a'],
-    ['UTS', 'UTS', 6520, 320, '#8fc4ff'], ['Cañaveral', 'Cañaveral', 6520, 3385, '#ffd966'],
-    ['Acceso metropolitano', 'Acceso metropolitano', 7820, 3075, '#c9a7ff'], ['Concesionario', 'Concesionario', 4670, 455, '#ffd38a']
-  ].map((l) => ({ name: l[0], short: l[1], x: l[2], y: l[3], color: l[4] }));
-
-  function buildCity() {
-    const obstacles = [
-      { x: 0, y: 0, w: CITY_WIDTH, h: 32, type: 'wall' },
-      { x: 0, y: CITY_HEIGHT - 32, w: CITY_WIDTH, h: 32, type: 'wall' },
-      { x: 0, y: 0, w: 32, h: CITY_HEIGHT, type: 'wall' },
-      { x: CITY_WIDTH - 32, y: 0, w: 32, h: CITY_HEIGHT, type: 'wall' }
-    ];
-    const decorations = [];
-
-    // Vías principales: avenidas horizontales y carreras verticales
-    AVENIDAS_Y.forEach((y) => {
-      decorations.push({ type: 'road', x: 0, y, w: CITY_WIDTH, h: ROAD_H });
-      decorations.push({ type: 'lane', axis: 'h', x: 40, y: y + ROAD_H / 2, len: CITY_WIDTH - 80 });
-    });
-    CARRERAS_X.forEach((x) => {
-      decorations.push({ type: 'road', x, y: 0, w: ROAD_W, h: CITY_HEIGHT });
-      decorations.push({ type: 'lane', axis: 'v', x: x + ROAD_W / 2, y: 40, len: CITY_HEIGHT - 80 });
-    });
-    // Cebras en los cuatro costados de cada intersección
-    AVENIDAS_Y.forEach((y) => CARRERAS_X.forEach((x) => {
-      [y - 36, y + ROAD_H + 6].forEach((cy) => decorations.push({ type: 'crosswalk', x: x + 6, y: cy, axis: 'v', w: ROAD_W - 12, h: 30 }));
-      [x - 36, x + ROAD_W + 6].forEach((cx) => decorations.push({ type: 'crosswalk', x: cx, y: y + 6, axis: 'h', w: 30, h: ROAD_H - 12 }));
-    }));
-
-    // Manzanas: andenes perimetrales + edificios
-    for (let col = 0; col <= CARRERAS_X.length; col++) {
-      for (let row = 0; row <= AVENIDAS_Y.length; row++) {
-        const b = blockBounds(col, row);
-        decorations.push({ type: 'sidewalk', x: b.x, y: b.y, w: b.w, h: b.h });
-        const key = col + ',' + row;
-        if (LANDMARK_BUILDINGS[key]) {
-          obstacles.push(...LANDMARK_BUILDINGS[key]);
-        } else if (!SPECIAL_BLOCKS.has(key)) {
-          // Manzana residencial/comercial con 2-4 edificios separados por andenes
-          const inset = 28;
-          const gap = 24;
-          const innerW = b.w - inset * 2;
-          const innerH = b.h - inset * 2;
-          const splitX = innerW > 420 ? 2 : 1;
-          const splitY = innerH > 420 ? 2 : 1;
-          const cellW = (innerW - gap * (splitX - 1)) / splitX;
-          const cellH = (innerH - gap * (splitY - 1)) / splitY;
-          for (let sx = 0; sx < splitX; sx++) {
-            for (let sy = 0; sy < splitY; sy++) {
-              const seed = col * 31 + row * 17 + sx * 7 + sy * 3;
-              const pad = 8 + Math.floor(seeded(seed) * 14);
-              obstacles.push({
-                x: Math.round(b.x + inset + sx * (cellW + gap) + pad),
-                y: Math.round(b.y + inset + sy * (cellH + gap) + pad),
-                w: Math.round(cellW - pad * 2),
-                h: Math.round(cellH - pad * 2),
-                type: 'building'
-              });
-            }
-          }
-        }
-      }
-    }
-
-    // Campus y centros metropolitanos
-    CAMPUSES.forEach((c) => {
-      const [col, row] = c.block.split(',').map(Number);
-      const b = blockBounds(col, row);
-      decorations.push({ type: 'campus', x: b.x + 24, y: b.y + 24, w: b.w - 48, h: b.h - 48, label: c.name });
-      decorations.push({ type: 'path', x: b.x + b.w / 2 - 26, y: b.y + 24, w: 52, h: b.h - 48 });
-      decorations.push({ type: 'path', x: b.x + 24, y: b.y + b.h / 2 - 22, w: b.w - 48, h: 44 });
-      obstacles.push(...c.buildings);
-    });
-
-    // Parques de la ampliación
-    decorations.push(
-      { type: 'park', x: 6150, y: 4000, w: 740, h: 560, label: 'Parque Cañaveral' },
-      { type: 'park', x: 7060, y: 1520, w: 860, h: 620, label: 'Parque Lagos del Cacique' }
-    );
-
-    // Arbolado: bordes de manzana y zonas verdes
-    for (let col = 0; col <= CARRERAS_X.length; col++) {
-      for (let row = 0; row <= AVENIDAS_Y.length; row++) {
-        const b = blockBounds(col, row);
-        for (let x = b.x + 60; x < b.x + b.w - 40; x += 150) {
-          decorations.push({ type: 'tree', x, y: b.y + 17, r: 17 }, { type: 'tree', x: x + 60, y: b.y + b.h - 17, r: 17 });
-        }
-        for (let y = b.y + 110; y < b.y + b.h - 80; y += 170) {
-          decorations.push({ type: 'tree', x: b.x + 17, y, r: 16 }, { type: 'tree', x: b.x + b.w - 17, y: y + 50, r: 16 });
-        }
-      }
-    }
-    decorations.filter((d) => d.type === 'park').forEach((p, k) => {
-      let i = 0;
-      for (let x = p.x + 45; x < p.x + p.w - 30; x += 96) {
-        for (let y = p.y + 45; y < p.y + p.h - 30; y += 96) {
-          i++;
-          const jx = (seeded(i * 7 + k) - 0.5) * 44;
-          const jy = (seeded(i * 13 + k) - 0.5) * 44;
-          if (seeded(i + k * 31) > 0.3) decorations.push({ type: 'tree', x: x + jx, y: y + jy, r: 22 + seeded(i) * 10 });
-        }
-      }
-    });
-
-    // Semáforos en las esquinas
-    AVENIDAS_Y.forEach((y) => CARRERAS_X.forEach((x) => {
-      decorations.push(
-        { type: 'light', x: x - 14, y: y - 16, axis: 'h' },
-        { type: 'light', x: x + ROAD_W + 14, y: y + ROAD_H + 16, axis: 'h' },
-        { type: 'light', x: x + ROAD_W + 14, y: y - 16, axis: 'v' }
-      );
-    }));
-
-    // Estadio Américo Montanini (graderías + cancha visibles, con acceso norte)
-    decorations.push({
-      type: 'stadium', x: 3500, y: 2390, w: 640, h: 540,
-      label: 'ESTADIO AMÉRICO MONTANINI'
-    });
-    obstacles.push(
-      { x: 3500, y: 2390, w: 240, h: 24, type: 'wall' },
-      { x: 3900, y: 2390, w: 240, h: 24, type: 'wall' },
-      { x: 3500, y: 2906, w: 640, h: 24, type: 'wall' },
-      { x: 3500, y: 2390, w: 24, h: 540, type: 'wall' },
-      { x: 4116, y: 2390, w: 24, h: 540, type: 'wall' }
-    );
-
-    // Parques, plazas y puntos emblemáticos
-    decorations.push(
-      { type: 'park', x: 1700, y: 120, w: 640, h: 420, label: 'Parque de las Palmas' },
-      { type: 'park', x: 2600, y: 820, w: 640, h: 480, label: 'Parque Santander' },
-      { type: 'plaza', x: 760, y: 480, w: 500, h: 110, label: 'Estacionamiento DIB' },
-      { type: 'plaza', x: 4360, y: 1510, w: 640, h: 80, label: 'Plaza San Pío' },
-      { type: 'plaza', x: 2760, y: 2500, w: 480, h: 90, label: 'Plaza La Flora' },
-      { type: 'plaza', x: 5460, y: 3560, w: 400, h: 100, label: 'Acceso Cañaveral' },
-
-      // Distritos y barrios etiquetados en el canvas
-      { type: 'label', x: 120, y: 90, text: 'BARRIO LA ROSITA', large: true },
-      { type: 'label', x: 760, y: 90, text: 'SEDE DIB', large: true },
-      { type: 'label', x: 1680, y: 90, text: 'CABECERA · PARQUE DE LAS PALMAS', large: true },
-      { type: 'label', x: 2540, y: 780, text: 'CENTRO · PARQUE SANTANDER', large: true },
-      { type: 'label', x: 4380, y: 150, text: 'CONCESIONARIO', large: true },
-      { type: 'label', x: 5320, y: 90, text: 'AEROPUERTO', large: true },
-      { type: 'label', x: 5340, y: 830, text: 'BAR EL ÁMBAR', large: true },
-      { type: 'label', x: 120, y: 1580, text: 'ESTACIÓN DE TREN', large: true },
-      { type: 'label', x: 1660, y: 1560, text: 'MORRO CECHÍN', large: true },
-      { type: 'label', x: 4360, y: 1480, text: 'SAN PÍO', large: true },
-      { type: 'label', x: 2560, y: 2300, text: 'LA FLORA', large: true },
-      { type: 'label', x: 120, y: 2300, text: 'BARRIO BELÉN', large: true },
-      { type: 'label', x: 760, y: 3100, text: 'LOS ÁNGELES', large: true },
-      { type: 'label', x: 1660, y: 2300, text: 'SAGRADA FAMILIA', large: true },
-      { type: 'label', x: 5260, y: 2300, text: 'EL POLO · CLÍNICAS', large: true },
-      { type: 'label', x: 4420, y: 2380, text: 'HOSPITAL UNIVERSITARIO', large: true },
-      { type: 'label', x: 3460, y: 3900, text: 'KENNEDY', large: true },
-      { type: 'label', x: 5340, y: 3220, text: 'CAÑAVERAL · CASA DEL SOSPECHOSO', large: true },
-      { type: 'label', x: 5640, y: 4000, text: 'CAÑAVERAL · ACCESO', large: true },
-      { type: 'label', x: 7560, y: 3000, text: 'ACCESO METROPOLITANO', large: true },
-      { type: 'label', x: 6180, y: 790, text: 'PROVENZA', large: true },
-      { type: 'label', x: 7100, y: 790, text: 'FLORIDABLANCA', large: true },
-      { type: 'label', x: 6180, y: 4780, text: 'CAÑAVERAL SUR', large: true },
-      { type: 'label', x: 120, y: 4780, text: 'ACCESO GIRÓN', large: true }
-    );
-
-    return { obstacles, decorations };
-  }
-
-  const CITY_GEOMETRY = buildCity();
   const CITY_PEDESTRIANS = buildPedestrians();
 
   const CITY = {
@@ -456,77 +687,76 @@
     width: CITY_WIDTH,
     height: CITY_HEIGHT,
     theme: CITY_THEME,
-    grid: { carreras: CARRERAS_X, avenidas: AVENIDAS_Y },
+    grid: {
+      carreras: VERTICAL_ROADS,
+      avenidas: HORIZONTAL_ROADS,
+      vertical: VERTICAL_ROADS,
+      horizontal: HORIZONTAL_ROADS,
+      elevated: ELEVATED_SEGMENTS
+    },
+    categories: Object.keys(CATEGORY_COLORS),
+    categoryColors: CATEGORY_COLORS,
     landmarks: LANDMARKS,
-    districtLabels: CITY_GEOMETRY.decorations.filter((d) => d.type === 'label' && d.large !== false),
+    districtLabels: CITY_GEOMETRY.decorations.filter((d) => d.type === 'label'),
     spawnPoints: {
-      default: { x: 1000, y: 480, dirX: 1, dirY: 0 },
-      fromDIB: { x: 998, y: 430, dirX: 0, dirY: 1 },
-      fromCasaAndres: { x: 288, y: 1160, dirX: 1, dirY: 0 },
-      fromBar: { x: 5488, y: 1160, dirX: 0, dirY: -1 },
-      fromEstacion: { x: 298, y: 1930, dirX: 1, dirY: 0 },
-      fromAeropuerto: { x: 5578, y: 430, dirX: 0, dirY: 1 },
-      fromHospital: { x: 4728, y: 2870, dirX: 0, dirY: -1 },
-      fromEstadio: { x: 3820, y: 2325, dirX: 0, dirY: 1 },
-      fromCasaSospechoso: { x: 5548, y: 3570, dirX: 0, dirY: -1 },
-      fromFloridablanca: { x: CITY_WIDTH - 150, y: 1475, dirX: -1, dirY: 0 },
-      fromCanaveral: { x: CITY_WIDTH - 150, y: 3075, dirX: -1, dirY: 0 },
-      fromGiron: { x: 670, y: CITY_HEIGHT - 160, dirX: 0, dirY: -1 },
-      fromPiedecuesta: { x: 5170, y: CITY_HEIGHT - 160, dirX: 0, dirY: -1 }
+      default: { x: 1440, y: 770, dirX: 0, dirY: 1 },
+      fromDIB: { x: 1440, y: 760, dirX: 0, dirY: 1 },
+      fromCasaAndres: { x: 1480, y: 1950, dirX: 0, dirY: 1 },
+      fromBar: { x: 5460, y: 5290, dirX: 0, dirY: 1 },
+      fromEstacion: { x: 360, y: 5400, dirX: 0, dirY: 1 },
+      fromAeropuerto: { x: 380, y: 6330, dirX: 0, dirY: 1 },
+      fromHospital: { x: 6480, y: 3890, dirX: 0, dirY: 1 },
+      fromEstadio: { x: 4160, y: 2260, dirX: 0, dirY: -1 },
+      fromCasaSospechoso: { x: 11340, y: 6370, dirX: 0, dirY: 1 },
+      fromFloridablanca: { x: 11600, y: 6230, dirX: -1, dirY: 0 },
+      fromCanaveral: { x: 11600, y: 8600, dirX: -1, dirY: 0 },
+      fromGiron: { x: 420, y: 6520, dirX: 1, dirY: 0 },
+      fromPiedecuesta: { x: 5380, y: 9300, dirX: 0, dirY: -1 },
+      fromNorte: { x: 4400, y: 220, dirX: 1, dirY: 0 }
     },
     obstacles: CITY_GEOMETRY.obstacles,
     decorations: CITY_GEOMETRY.decorations,
-    // Puertas de entrada a interiores (E)
-    doorways: [
-      { id: 'door_dib', name: 'Sede del DIB', x: 970, y: 372, w: 56, h: 26, interiorId: 'dib', color: '#6fe7ff' },
-      { id: 'door_casa_andres', name: 'Casa de Andrés', x: 260, y: 1092, w: 56, h: 26, interiorId: 'casa_andres', color: '#ff8b8b' },
-      { id: 'door_bar', name: 'Bar El Ámbar', x: 5460, y: 1092, w: 56, h: 26, interiorId: 'bar', color: '#ffb87a' },
-      { id: 'door_estacion', name: 'Estación de tren', x: 270, y: 1862, w: 56, h: 26, interiorId: 'estacion_tren', color: '#9ad0a8' },
-      { id: 'door_aeropuerto', name: 'Aeropuerto', x: 5550, y: 362, w: 56, h: 26, interiorId: 'aeropuerto', color: '#8fd3ff' },
-      { id: 'door_hospital', name: 'Hospital Universitario', x: 4700, y: 2818, w: 56, h: 26, interiorId: 'hospital', returnSpawn: 'fromHospital', color: '#8fe7d0' },
-      { id: 'door_casa_sospechoso', name: 'Casa del sospechoso', x: 5520, y: 3502, w: 56, h: 26, interiorId: 'casa_sospechoso', color: '#ffd38a' }
-    ],
+    // Puertas de entrada a interiores (E) — IDs del Caso 1 preservados
+    doorways: SITES.filter((s) => s.door).map((s) => ({
+      id: s.door,
+      name: s.name,
+      x: s.doorX - 28,
+      y: s.doorY,
+      w: 56,
+      h: 26,
+      interiorId: s.door.replace(/^door_/, ''),
+      returnSpawn: s.doorSpawn,
+      color: s.category === 'Casos/DIB' ? CATEGORY_COLORS['Casos/DIB'] : '#8fe7d0'
+    })),
     portals: [
-      { id: 'to_floridablanca', name: 'Acceso Floridablanca / Cañaveral', x: CITY_WIDTH - 68, y: 1430, w: 36, h: 100, targetZone: 'bucaramanga', targetSpawn: 'fromFloridablanca', color: '#8fe7ff' },
-      { id: 'to_canaveral', name: 'Acceso Cañaveral', x: CITY_WIDTH - 68, y: 3030, w: 36, h: 100, targetZone: 'bucaramanga', targetSpawn: 'fromCanaveral', color: '#ffd38a' },
-      { id: 'to_giron', name: 'Acceso Girón', x: 640, y: CITY_HEIGHT - 68, w: 60, h: 36, targetZone: 'bucaramanga', targetSpawn: 'fromGiron', color: '#ffd38a' },
-      { id: 'to_piedecuesta', name: 'Acceso Piedecuesta', x: 5140, y: CITY_HEIGHT - 68, w: 60, h: 36, targetZone: 'bucaramanga', targetSpawn: 'fromPiedecuesta', color: '#9ad0a8' }
+      { id: 'to_norte', name: 'Enlaces Norte · Cra 27', x: 4600, y: 40, w: 140, h: 34, targetZone: 'bucaramanga', targetSpawn: 'fromNorte', color: '#c9a7ff' },
+      { id: 'to_floridablanca', name: 'Acceso Floridablanca · CC Cacique', x: 11920, y: 6100, w: 36, h: 140, targetZone: 'bucaramanga', targetSpawn: 'fromFloridablanca', color: '#8fe7ff' },
+      { id: 'to_canaveral', name: 'Acceso Cañaveral · UNICO', x: 11920, y: 8500, w: 36, h: 140, targetZone: 'bucaramanga', targetSpawn: 'fromCanaveral', color: '#ffd38a' },
+      { id: 'to_giron', name: 'Acceso Girón · Vía 66', x: 40, y: 8520, w: 36, h: 140, targetZone: 'bucaramanga', targetSpawn: 'fromGiron', color: '#ffd38a' },
+      { id: 'to_piedecuesta', name: 'Acceso Piedecuesta · Cl 103', x: 5200, y: 9520, w: 140, h: 36, targetZone: 'bucaramanga', targetSpawn: 'fromPiedecuesta', color: '#9ad0a8' }
     ],
     interactives: [
-      { id: 'bmga_santander', name: 'Banca de Parque Santander', x: 2780, y: 900, w: 80, h: 60, color: '#6fe7ff', kind: 'poi' },
-      { id: 'bmga_tablero_calle', name: 'Mural de la avenida', x: 2540, y: 960, w: 90, h: 60, color: '#d35a5a', kind: 'clue' },
-      { id: 'bmga_estacionamiento', name: 'Auto estacionado', x: 800, y: 500, w: 120, h: 60, color: '#6fe7ff', kind: 'vehicle' },
-      { id: 'bmga_concesionario', name: 'Concesionario', x: 4580, y: 410, w: 120, h: 70, color: '#ffd38a', kind: 'shop' },
-      { id: 'bmga_estadio', name: 'Acceso Estadio Américo Montanini', x: 3740, y: 2310, w: 160, h: 60, color: '#8fe7a8', kind: 'poi' }
+      { id: 'bmga_santander', name: 'Banca de Parque García Rovira', x: 2960, y: 5160, w: 80, h: 60, color: '#6fe7ff', kind: 'poi' },
+      { id: 'bmga_tablero_calle', name: 'Mural de la avenida', x: 4520, y: 4300, w: 90, h: 60, color: '#d35a5a', kind: 'clue' },
+      { id: 'bmga_estacionamiento', name: 'Auto estacionado', x: 1700, y: 800, w: 120, h: 60, color: '#6fe7ff', kind: 'vehicle' },
+      { id: 'bmga_concesionario', name: 'Concesionario', x: 1780, y: 2800, w: 120, h: 70, color: '#ffd38a', kind: 'shop' },
+      { id: 'bmga_estadio', name: 'Acceso Estadio Américo Montanini', x: 4060, y: 2230, w: 160, h: 60, color: '#8fe7a8', kind: 'poi' }
     ],
-    vehicle: { x: 900, y: 540, angle: 0 },
-    shop: { id: 'concesionario', name: 'Concesionario · Auto básico', x: 4600, y: 420, w: 110, h: 70, price: 1000 },
+    vehicle: { x: 1920, y: 2920, angle: 0 },
+    shop: { id: 'concesionario', name: 'Concesionario · Auto básico', x: 1800, y: 2780, w: 110, h: 70, price: 1000 },
     npcs: [
-      { id: 'npc_dib_agente', name: 'Agente DIB', role: 'dib', x: 1000, y: 440, angle: 1.57, patrol: 30, opts: NPC_STYLES.dib },
-      { id: 'npc_civil_1', name: 'Peatón', role: 'civil', x: 2880, y: 950, angle: 0, patrol: 60, opts: NPC_STYLES.civil },
-      { id: 'npc_civil_2', name: 'Vendedor de prensa', role: 'civil', x: 2540, y: 1360, angle: -1.57, patrol: 20, opts: NPC_STYLES.civil },
-      { id: 'npc_civil_3', name: 'Peatón de Cabecera', role: 'civil', x: 1900, y: 320, angle: 3.14, patrol: 55, opts: NPC_STYLES.civil },
-      { id: 'npc_civil_4', name: 'Peatón de San Pío', role: 'civil', x: 4560, y: 1550, angle: 0, patrol: 40, opts: NPC_STYLES.civil },
-      { id: 'npc_civil_5', name: 'Visitante del Hospital', role: 'civil', x: 4720, y: 2260, angle: 1.57, patrol: 30, opts: NPC_STYLES.civil },
-      { id: 'npc_sospechoso_calle', name: 'Sospechoso', role: 'sospechoso', x: 5520, y: 3580, angle: 3.14, patrol: 25, opts: NPC_STYLES.sospechoso },
-      { id: 'npc_informante_bar', name: 'Informante', role: 'informante', x: 5520, y: 1160, angle: -1.57, patrol: 20, opts: NPC_STYLES.informante }
+      { id: 'npc_dib_agente', name: 'Agente DIB', role: 'dib', x: 1440, y: 770, angle: 1.57, patrol: 30, opts: NPC_STYLES.dib },
+      { id: 'npc_civil_1', name: 'Peatón', role: 'civil', x: 3070, y: 5460, angle: 0, patrol: 60, opts: NPC_STYLES.civil },
+      { id: 'npc_civil_2', name: 'Vendedor de prensa', role: 'civil', x: 4560, y: 4300, angle: -1.57, patrol: 20, opts: NPC_STYLES.civil },
+      { id: 'npc_civil_3', name: 'Peatón de Cabecera', role: 'civil', x: 8560, y: 3800, angle: 3.14, patrol: 55, opts: NPC_STYLES.civil },
+      { id: 'npc_civil_4', name: 'Peatón de San Pío', role: 'civil', x: 6740, y: 5560, angle: 0, patrol: 40, opts: NPC_STYLES.civil },
+      { id: 'npc_civil_5', name: 'Visitante del Hospital', role: 'civil', x: 6480, y: 3900, angle: 1.57, patrol: 30, patrolAxis: 'x', opts: NPC_STYLES.civil },
+      { id: 'npc_sospechoso_calle', name: 'Sospechoso', role: 'sospechoso', x: 11340, y: 6370, angle: 3.14, patrol: 25, opts: NPC_STYLES.sospechoso },
+      { id: 'npc_informante_bar', name: 'Informante', role: 'informante', x: 5460, y: 5290, angle: -1.57, patrol: 20, opts: NPC_STYLES.informante }
     ].concat(CITY_PEDESTRIANS),
-    // Marcadores para el minimapa
-    minimapMarkers: [
-      { x: 998, y: 385, type: 'interior', label: 'DIB', color: '#6fe7ff' },
-      { x: 288, y: 1105, type: 'interior', label: 'Casa Andrés', color: '#ff8b8b' },
-      { x: 5488, y: 1105, type: 'interior', label: 'Bar El Ámbar', color: '#ffb87a' },
-      { x: 298, y: 1875, type: 'interior', label: 'Estación', color: '#9ad0a8' },
-      { x: 5578, y: 375, type: 'interior', label: 'Aeropuerto', color: '#8fd3ff' },
-      { x: 5548, y: 3515, type: 'interior', label: 'Casa sospechoso', color: '#ffd38a' },
-      { x: 4728, y: 2831, type: 'interior', label: 'Hospital Universitario', color: '#8fe7d0' },
-      { x: 3820, y: 2340, type: 'stadium', label: 'Acceso Estadio', color: '#8fe7a8' },
-      { x: 2020, y: 330, type: 'park', label: 'Parque Palmas', color: '#6fd39b' },
-      { x: 2920, y: 1060, type: 'park', label: 'Parque Santander', color: '#6fd39b' },
-      { x: 3820, y: 2660, type: 'stadium', label: 'Estadio', color: '#8fe7a8' },
-      { x: 4720, y: 2610, type: 'hospital', label: 'Hospital Universitario', color: '#ff7b7b' },
-      { x: 4670, y: 455, type: 'shop', label: 'Concesionario', color: '#ffd38a' }
-    ]
+    minimapMarkers: LANDMARKS.map((l) => ({
+      x: l.x, y: l.y, type: l.category, label: l.short, color: l.color
+    }))
   };
 
   // ----------------------------------------------------------
@@ -663,9 +893,7 @@
       interactives: [
         { id: 'dib_escritorio_andres', name: 'Escritorio de Andrés', x: 180, y: 170, w: 100, h: 50, color: '#6fe7ff', kind: 'poi' },
         { id: 'dib_tablero_casos', name: 'Tablero de casos', x: 440, y: 125, w: 220, h: 90, color: '#d35a5a', kind: 'clue' },
-        { id: 'dib_interrogatorio', name: 'Sala de interrogatorios', x: 660, y: 380, w: 130, h: 100, color: '#d35a5a', kind: 'poi' },
-        { id: 'dib_terminal_casos', name: 'Terminal · Base de datos DIB', x: 740, y: 40, w: 110, h: 70, color: '#8dffb0', kind: 'terminal' },
-        { id: 'dib_terminal_archivo', name: 'Terminal de archivo', x: 660, y: 312, w: 150, h: 44, color: '#8dffb0', kind: 'terminal' }
+        { id: 'dib_interrogatorio', name: 'Sala de interrogatorios', x: 660, y: 380, w: 130, h: 100, color: '#d35a5a', kind: 'poi' }
       ],
       npcs: [
         { id: 'npc_dib_compañero', name: 'Compañero DIB', role: 'dib', x: 340, y: 300, angle: 1.2, patrol: 0, opts: NPC_STYLES.dib },
@@ -920,6 +1148,10 @@
     getZone(id) { return this.zones.find((z) => z.id === id) || null; },
     getCurrentZone() { return this.getZone(this.currentZoneId); },
     isInterior() { return !!GameState.interiorActual; },
+    isRoadCarriage(x, y) { return isRoadCarriage(x, y); },
+    isCrosswalk(x, y) { return isCrosswalk(x, y); },
+    isPedWalkable(x, y, allowCrosswalk) { return isPedWalkable(x, y, allowCrosswalk !== false); },
+    clampToWalkable(x, y) { return clampToWalkable(x, y); },
 
     /** Habitación del plano interior que contiene al jugador (para el HUD). */
     roomAt(x, y) {
@@ -1189,7 +1421,13 @@
       for (let i = 0; i < decorations.length; i++) {
         const d = decorations[i];
         if (isCity) {
-          if (d.w != null) { if (!art.visible(view, d.x, d.y, d.w, d.h)) continue; }
+          if (d.type === 'elevated') {
+            const bx = Math.min(d.x1, d.x2) - d.width;
+            const by = Math.min(d.y1, d.y2) - d.width;
+            const bw = Math.abs(d.x2 - d.x1) + d.width * 2;
+            const bh = Math.abs(d.y2 - d.y1) + d.width * 2;
+            if (!art.visible(view, bx, by, bw, bh)) continue;
+          } else if (d.w != null) { if (!art.visible(view, d.x, d.y, d.w, d.h)) continue; }
           else if (d.type === 'lane') { if (!art.visible(view, d.x, d.y, d.axis === 'h' ? d.len : 2, d.axis === 'v' ? d.len : 2)) continue; }
           else if (d.type === 'tree' || d.type === 'light') { if (!art.visible(view, d.x - 32, d.y - 32, 64, 64)) continue; }
         }
@@ -1214,7 +1452,8 @@
           ctx.lineWidth = 1;
           ctx.strokeRect(d.x + 0.5, d.y + 0.5, d.w - 1, d.h - 1);
         } else if (d.type === 'sidewalk') {
-          // Andén perimetral de la manzana (bajo los edificios)
+          // Andén perimetral de la manzana (ancho variable, bajo los edificios)
+          const sw = d.sw || 34;
           ctx.fillStyle = sidewalk;
           ctx.fillRect(d.x, d.y, d.w, d.h);
           ctx.strokeStyle = 'rgba(200, 220, 240, 0.45)';
@@ -1222,7 +1461,7 @@
           ctx.strokeRect(d.x + 1.5, d.y + 1.5, d.w - 3, d.h - 3);
           // Interior de la manzana: suelo más oscuro
           ctx.fillStyle = art.pattern(ctx, 'ground');
-          ctx.fillRect(d.x + 34, d.y + 34, d.w - 68, d.h - 68);
+          ctx.fillRect(d.x + sw, d.y + sw, Math.max(0, d.w - sw * 2), Math.max(0, d.h - sw * 2));
         } else if (d.type === 'crosswalk') {
           ctx.save();
           ctx.fillStyle = 'rgba(235, 242, 250, 0.62)';
@@ -1297,8 +1536,39 @@
           ctx.fillStyle = 'rgba(211, 90, 90, 0.28)';
           ctx.fill();
           ctx.restore();
+        } else if (d.type === 'elevated') {
+          // Corredor elevado (Viaducto Provincial / vía a Morrorico-Pamplona)
+          ctx.save();
+          ctx.lineCap = 'butt';
+          ctx.strokeStyle = 'rgba(0,0,0,0.45)';
+          ctx.lineWidth = d.width + 18;
+          ctx.beginPath();
+          ctx.moveTo(d.x1 + 14, d.y1 + 18);
+          ctx.lineTo(d.x2 + 14, d.y2 + 18);
+          ctx.stroke();
+          ctx.strokeStyle = '#566579';
+          ctx.lineWidth = d.width + 14;
+          ctx.beginPath();
+          ctx.moveTo(d.x1, d.y1);
+          ctx.lineTo(d.x2, d.y2);
+          ctx.stroke();
+          ctx.strokeStyle = asphalt;
+          ctx.lineWidth = d.width;
+          ctx.beginPath();
+          ctx.moveTo(d.x1, d.y1);
+          ctx.lineTo(d.x2, d.y2);
+          ctx.stroke();
+          ctx.strokeStyle = zone.theme.roadLine;
+          ctx.lineWidth = 2;
+          ctx.setLineDash([16, 14]);
+          ctx.beginPath();
+          ctx.moveTo(d.x1, d.y1);
+          ctx.lineTo(d.x2, d.y2);
+          ctx.stroke();
+          ctx.restore();
+          art.tag(ctx, d.name, (d.x1 + d.x2) / 2, (d.y1 + d.y2) / 2, '#cfe4f5', 11);
         } else if (d.type === 'label') {
-          if (isCity) art.tag(ctx, d.text, d.x + 100, d.y, '#bcd6ee', 11);
+          if (isCity) art.tagLeft(ctx, d.text, d.x, d.y, '#bcd6ee', 11);
           else this._drawMapLabel(ctx, d.text, d.x, d.y, zone, d.large !== false);
         } else if (d.type === 'room') {
           // Suelo propio de cada habitación (plano tipo GTA SA)

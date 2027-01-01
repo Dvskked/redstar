@@ -14,13 +14,18 @@
     TILE_SIZE: 48,
     PLAYER_SPEED: 220, // píxeles por segundo
     PLAYER_RADIUS: 16,
+    // Escala visual coherente: personajes ~43% mas pequeños, siempre menores que un auto.
+    CHARACTER_BASE_HEIGHT: 38,
+    PLAYER_SPRITE_SCALE: 1.02,
+    PEDESTRIAN_COLLISION_RADIUS: 9,
+    VEHICLE_SCALE: 1.3,
     CAMERA_LERP: 0.1, // suavizado de cámara (0-1)
     CAMERA_ZOOM_DEFAULT: 1,
     CAMERA_ZOOM_MIN: 0.6,
     CAMERA_ZOOM_MAX: 1.5,
     CAMERA_ZOOM_STEP: 0.1,
-    WORLD_WIDTH: 6400,
-    WORLD_HEIGHT: 4800,
+    WORLD_WIDTH: 12000,
+    WORLD_HEIGHT: 9600,
 
     // Linterna / iluminación
     FLASHLIGHT_RANGE: 440,
@@ -88,8 +93,8 @@
   const GameState = {
     // Jugador: posición en el mundo (centro), tamaño y orientación
     player: {
-      x: 1000,
-      y: 480,
+      x: 1440,
+      y: 770,
       radius: CONFIG.PLAYER_RADIUS,
       speed: CONFIG.PLAYER_SPEED,
       // Dirección de mirada normalizada (por defecto mirando a la derecha)
@@ -160,7 +165,7 @@
     dinero: 1500,
     vehiculoComprado: false,
     enVehiculo: false,
-    vehiculoPos: { x: 900, y: 540, angle: 0 },
+    vehiculoPos: { x: 1920, y: 2920, angle: 0 },
 
     // Entrada de teclado
     keys: {},
