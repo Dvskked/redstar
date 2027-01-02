@@ -1,195 +1,236 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="es">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="description" content="Red Star - Juego web de investigación y suspenso en vista cenital.">
-  <title>Red Star</title>
-  <link rel="stylesheet" href="style.css">
-</head>
-<body>
-  <!-- Splash / pantalla de carga cinem?tica -->
-  <div id="splash-screen" class="splash-screen" aria-label="Cargando Red Star" role="status">
-    <div class="splash-bg" aria-hidden="true">
-      <canvas id="splash-particles" class="splash-particles"></canvas>
-      <div class="splash-vignette"></div>
-      <div class="splash-noise"></div>
-      <div class="splash-scanlines"></div>
-    </div>
-    <div class="splash-center">
-      <div class="splash-kicker">DIB // SISTEMA DE INVESTIGACI?N</div>
-      <div class="splash-logo" aria-label="Red Star">
-        <svg class="splash-logo-svg" viewBox="0 0 220 220" width="180" height="180" role="img" aria-hidden="true">
-          <defs>
-            <radialGradient id="splashGlow" cx="50%" cy="50%" r="50%">
-              <stop offset="0%" stop-color="#ff5a5a" stop-opacity="0.55"/>
-              <stop offset="100%" stop-color="#ff5a5a" stop-opacity="0"/>
-            </radialGradient>
-            <filter id="splashBlur">
-              <feGaussianBlur stdDeviation="2.5" result="blur"/>
-              <feMerge>
-                <feMergeNode in="blur"/>
-                <feMergeNode in="SourceGraphic"/>
-              </feMerge>
-            </filter>
-          </defs>
-          <circle cx="110" cy="110" r="96" fill="url(#splashGlow)" class="splash-glow-pulse"/>
-          <circle cx="110" cy="110" r="78" fill="none" stroke="rgba(111,231,255,0.22)" stroke-width="1" class="splash-ring splash-ring-outer"/>
-          <circle cx="110" cy="110" r="62" fill="none" stroke="rgba(111,231,255,0.12)" stroke-width="1" stroke-dasharray="5 8" class="splash-ring splash-ring-inner"/>
-          <circle cx="110" cy="110" r="46" fill="none" stroke="rgba(211,90,90,0.18)" stroke-width="1"/>
-          <path class="splash-star-trace" d="M110 42 L121 88 L168 88 L130 116 L144 162 L110 134 L76 162 L90 116 L52 88 L99 88 Z"
-                fill="none" stroke="#ff6b6b" stroke-width="1.8" stroke-linejoin="round" filter="url(#splashBlur)"/>
-          <path class="splash-star-fill" d="M110 42 L121 88 L168 88 L130 116 L144 162 L110 134 L76 162 L90 116 L52 88 L99 88 Z"
-                fill="rgba(211,90,90,0.82)" stroke="#ff9a9a" stroke-width="0.8"/>
-          <circle cx="110" cy="110" r="4" fill="#ffe6e6" class="splash-core"/>
-          <line x1="20" y1="110" x2="52" y2="110" stroke="rgba(111,231,255,0.25)" stroke-width="1"/>
-          <line x1="168" y1="110" x2="200" y2="110" stroke="rgba(111,231,255,0.25)" stroke-width="1"/>
-          <line x1="110" y1="20" x2="110" y2="42" stroke="rgba(111,231,255,0.18)" stroke-width="1"/>
-          <line x1="110" y1="178" x2="110" y2="200" stroke="rgba(111,231,255,0.18)" stroke-width="1"/>
-        </svg>
-      </div>
-      <div class="splash-wordmark">
-        <div class="splash-title">RED <span class="splash-title-star">STAR</span></div>
-        <div class="splash-subtitle">DIB ? Departamento de Investigaci?n Bucaramanga</div>
-      </div>
-      <div class="splash-progress-wrap">
-        <div class="splash-progress-meta">
-          <span id="splash-status" class="splash-status">Inicializando sistemas...</span>
-          <span id="splash-percent" class="splash-percent">0%</span>
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>RED STAR — DIB Bucaramanga</title>
+    <style>
+      :root { --bg:#0b111e; --panel:#0b1220cc; --line:#7fdcff44; --cyan:#7ff3ff; --amber:#ffcc66; --text:#e7f1ff; --muted:#8fa6c4; }
+      html,body{margin:0;width:100%;height:100%;overflow:hidden;background:var(--bg);font-family:"Segoe UI",system-ui,sans-serif;color:var(--text);}
+      #app{width:100%;height:100%;position:relative;}
+      canvas#game{display:block;width:100%;height:100%;outline:none;}
+      /* Top-left compact badge */
+      #hud-left{position:absolute;top:14px;left:14px;pointer-events:none;max-width:min(420px,48vw);}
+      .badge{display:inline-flex;align-items:center;gap:8px;padding:6px 10px;background:rgba(8,14,26,.55);border:1px solid rgba(127,243,255,.22);border-radius:6px;backdrop-filter:blur(4px);}
+      .badge .dot{width:7px;height:7px;border-radius:50%;background:var(--cyan);box-shadow:0 0 8px var(--cyan);}
+      .badge .name{font-size:12px;font-weight:700;letter-spacing:1.6px;color:#dff8ff;}
+      .badge .sub{font-size:10px;color:var(--muted);letter-spacing:.6px;margin-left:4px;}
+      #hud-objective{margin-top:6px;font-size:11px;color:#b9d5ef;text-shadow:0 1px 6px rgba(0,0,0,.8);padding-left:2px;line-height:1.35;}
+      /* Top-right stats */
+      #hud-right{position:absolute;top:14px;right:14px;display:flex;align-items:flex-start;gap:10px;pointer-events:none;}
+      .stat-stack{display:flex;flex-direction:column;align-items:flex-end;gap:4px;}
+      .money{font-size:20px;font-weight:700;color:#b8ff9a;text-shadow:0 1px 8px rgba(0,0,0,.7);letter-spacing:.3px;font-variant-numeric:tabular-nums;}
+      .meta-row{display:flex;gap:10px;font-size:12px;color:#dcecff;font-variant-numeric:tabular-nums;}
+      .meta-row span{background:rgba(8,14,26,.45);padding:3px 8px;border-radius:4px;border:1px solid rgba(120,200,255,.12);}
+      .meta-row .time{color:#fff;}
+      .meta-row .clues{color:var(--amber);}
+      #btn-settings{pointer-events:auto;width:34px;height:34px;border-radius:6px;border:1px solid rgba(127,243,255,.25);background:rgba(8,14,26,.6);color:#dff8ff;cursor:pointer;font-size:15px;display:flex;align-items:center;justify-content:center;backdrop-filter:blur(4px);}
+      #btn-settings:hover{border-color:var(--cyan);color:#fff;}
+      /* Minimap + vitals */
+      #minimap-wrap{position:absolute;right:14px;bottom:14px;width:210px;pointer-events:none;}
+      .vitals{margin-bottom:6px;display:flex;flex-direction:column;gap:4px;padding:6px 6px 2px;}
+      .bar-row{display:flex;align-items:center;gap:6px;}
+      .bar-label{font-size:9px;color:#b9cee8;width:18px;text-align:right;}
+      .bar-track{flex:1;height:8px;background:rgba(255,255,255,.08);border-radius:4px;overflow:hidden;border:1px solid rgba(255,255,255,.08);}
+      .bar-fill{height:100%;width:100%;border-radius:4px;transition:width .15s linear;}
+      #bar-hp{background:linear-gradient(90deg,#43d17a,#8dff9d);}
+      #bar-armor{background:linear-gradient(90deg,#4fb6ff,#7fdcff);}
+      .map-frame{width:210px;height:210px;border-radius:10px;overflow:hidden;border:1px solid rgba(120,200,255,.25);background:rgba(10,16,30,.8);position:relative;}
+      #minimap{width:100%;height:100%;display:block;}
+      #minimap-label{position:absolute;left:8px;top:6px;color:#7fdcff;font-size:9px;letter-spacing:1px;}
+      /* Bottom-left keys */
+      #keys-hint{position:absolute;left:14px;bottom:14px;font-size:11px;color:#9ab1cc;background:rgba(8,14,26,.35);padding:5px 10px;border-radius:5px;border:1px solid rgba(120,200,255,.08);pointer-events:none;}
+      /* Interact prompt */
+      #interact{position:absolute;bottom:22%;left:50%;transform:translateX(-50%);color:#eaf6ff;background:rgba(10,16,30,.78);padding:8px 14px;border-radius:6px;border:1px solid rgba(127,243,255,.35);font-size:13px;display:none;}
+      /* Phone */
+      #btn-phone{position:absolute;right:236px;bottom:18px;width:42px;height:42px;border-radius:10px;border:1px solid rgba(127,243,255,.28);background:rgba(8,14,26,.7);color:#dff8ff;font-size:18px;cursor:pointer;display:flex;align-items:center;justify-content:center;backdrop-filter:blur(4px);}
+      #btn-phone:hover{border-color:var(--cyan);}
+      #phone{position:absolute;right:236px;bottom:70px;width:250px;height:420px;background:linear-gradient(180deg,#0b1222,#060b16);border:1px solid rgba(127,243,255,.28);border-radius:28px;box-shadow:0 14px 40px rgba(0,0,0,.55);display:none;flex-direction:column;overflow:hidden;backdrop-filter:blur(6px);}
+      #phone.open{display:flex;}
+      .phone-notch{height:26px;display:flex;align-items:center;justify-content:center;font-size:9px;color:#8fb3d6;letter-spacing:1px;border-bottom:1px solid rgba(120,200,255,.1);}
+      .phone-screen{flex:1;padding:10px;overflow:auto;font-size:12px;}
+      .phone-apps{display:grid;grid-template-columns:1fr 1fr;gap:8px;}
+      .app-btn{background:rgba(30,50,80,.6);border:1px solid rgba(127,243,255,.15);color:#e6f4ff;padding:12px 6px;border-radius:10px;cursor:pointer;font-size:11px;text-align:center;}
+      .app-btn:hover,.app-btn.active{border-color:var(--cyan);background:rgba(50,90,140,.35);}
+      .app-btn .ico{display:block;font-size:20px;margin-bottom:4px;}
+      .phone-content{margin-top:10px;background:rgba(5,10,20,.6);border:1px solid rgba(120,200,255,.1);border-radius:8px;padding:10px;min-height:170px;color:#cfe2fb;line-height:1.5;}
+      .phone-content h4{margin:0 0 6px;color:var(--cyan);font-size:12px;}
+      .phone-content .item{padding:6px 0;border-bottom:1px solid rgba(120,200,255,.08);cursor:pointer;}
+      .phone-content .item:last-child{border-bottom:none;}
+      .phone-content .item:hover{color:#fff;}
+      .phone-footer{padding:8px;text-align:center;font-size:10px;color:#6f86a6;border-top:1px solid rgba(120,200,255,.1);}
+      /* Settings modal */
+      #settings-modal{position:absolute;inset:0;display:none;align-items:center;justify-content:center;background:rgba(2,6,23,.45);}
+      #settings-modal.open{display:flex;}
+      .glass{width:min(460px,92vw);background:rgba(11,17,30,.92);border:1px solid rgba(127,243,255,.25);border-radius:12px;box-shadow:0 16px 50px rgba(0,0,0,.55);backdrop-filter:blur(8px);color:#e4efff;}
+      .glass header{display:flex;justify-content:space-between;align-items:center;padding:14px 16px;border-bottom:1px solid rgba(120,200,255,.12);}
+      .glass h2{margin:0;font-size:14px;color:var(--cyan);letter-spacing:1px;}
+      .glass .body{padding:14px 16px;display:flex;flex-direction:column;gap:12px;font-size:13px;}
+      .field{display:flex;justify-content:space-between;align-items:center;gap:10px;}
+      .field label{color:#b9cee8;}
+      .field select,.field input[type=range]{background:#0a1424;color:#eaf6ff;border:1px solid rgba(127,243,255,.22);border-radius:5px;padding:6px 8px;}
+      .field input[type=range]{width:160px;padding:0;}
+      .glass .actions{padding:12px 16px;border-top:1px solid rgba(120,200,255,.12);display:flex;justify-content:space-between;gap:8px;}
+      .btn{background:#17314d;color:#dff6ff;border:1px solid rgba(127,243,255,.35);padding:7px 14px;border-radius:5px;cursor:pointer;font-size:12px;}
+      .btn:hover{background:#1e4468;}
+      .btn.ghost{background:transparent;color:#9bb3d1;}
+      .btn-x{background:transparent;color:#9bb3d1;border:1px solid rgba(120,200,255,.25);border-radius:4px;padding:4px 10px;cursor:pointer;font-size:12px;}
+      .btn-x:hover{color:#fff;border-color:#7fdcff;}
+      .small-note{font-size:11px;color:#7f95b2;margin-top:-4px;}
+      /* Map modal (kept) */
+      #map-modal{position:absolute;inset:0;display:none;align-items:center;justify-content:center;background:rgba(5,8,16,0.55);}
+      #map-modal.open{display:flex;}
+      #map-card{width:min(860px,92vw);height:min(640px,86vh);background:rgba(11,17,30,0.96);border:1px solid rgba(120,200,255,0.3);border-radius:10px;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 10px 40px rgba(0,0,0,0.5);}
+      #map-header{display:flex;align-items:center;justify-content:space-between;padding:10px 14px;border-bottom:1px solid rgba(120,200,255,0.15);color:#d7e7ff;}
+      #map-header .left{display:flex;align-items:center;gap:12px;}
+      #map-header h2{margin:0;font-size:14px;letter-spacing:1px;color:#7fdcff;}
+      #map-filters{display:flex;gap:8px;flex-wrap:wrap;font-size:11px;}
+      #map-filters label{color:#9bb3d1;cursor:pointer;user-select:none;}
+      #map-body{flex:1;position:relative;background:#0a101c;}
+      #map-canvas{width:100%;height:100%;display:block;}
+      #map-footer{padding:6px 14px;font-size:11px;color:#6f86a6;border-top:1px solid rgba(120,200,255,0.12);display:flex;justify-content:space-between;}
+      /* DIB modal */
+      #dib-modal{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);width:min(520px,90vw);display:none;background:rgba(11,17,30,0.96);border:1px solid rgba(127,243,255,0.35);border-radius:10px;color:#dbe9ff;box-shadow:0 10px 40px rgba(0,0,0,0.5);}
+      #dib-modal.open{display:block;}
+      #dib-modal header{padding:12px 16px;border-bottom:1px solid rgba(120,200,255,0.15);display:flex;justify-content:space-between;align-items:center;}
+      #dib-modal h2{margin:0;font-size:14px;color:#7fdcff;letter-spacing:1px;}
+      #dib-modal .body{padding:14px 16px;font-size:13px;line-height:1.6;}
+      #dib-modal .tag{display:inline-block;background:rgba(127,243,255,0.12);color:#7ff3ff;padding:2px 8px;border-radius:4px;font-size:11px;margin-bottom:8px;}
+      #dib-modal ul{margin:8px 0 0 18px;padding:0;color:#b9cee8;}
+      #dib-modal .actions{padding:10px 16px;border-top:1px solid rgba(120,200,255,0.12);display:flex;gap:8px;justify-content:flex-end;}
+      @media (max-width:700px){#phone{right:10px;bottom:70px;width:230px;height:380px;}#btn-phone{right:10px;bottom:14px;}#minimap-wrap{width:160px;} .map-frame{width:160px;height:160px;}}
+    </style>
+  </head>
+  <body>
+    <div id="app">
+      <canvas id="game"></canvas>
+
+      <div id="hud-left">
+        <div class="badge">
+          <span class="dot"></span>
+          <span class="name">RED STAR // DIB</span>
+          <span class="sub">BUCARAMANGA</span>
         </div>
-        <div class="splash-progress-track" aria-hidden="true">
-          <div id="splash-progress-bar" class="splash-progress-bar" style="width:0%"></div>
+        <div id="hud-objective">Objetivo: Dirígete a la Sede DIB para recibir el informe.</div>
+      </div>
+
+      <div id="hud-right">
+        <div class="stat-stack">
+          <div class="money" id="hud-money">$250.000 COP</div>
+          <div class="meta-row">
+            <span class="time" id="hud-time">06:00</span>
+            <span class="clues">Pistas <b id="hud-clues">0/3</b></span>
+            <span id="hud-case" style="display:none;">RS-01</span>
+          </div>
+        </div>
+        <button id="btn-settings" title="Ajustes (ESC/O)">⚙</button>
+      </div>
+
+      <div id="minimap-wrap">
+        <div class="vitals">
+          <div class="bar-row"><span class="bar-label">HP</span><div class="bar-track"><div class="bar-fill" id="bar-hp" style="width:100%"></div></div></div>
+          <div class="bar-row"><span class="bar-label">AR</span><div class="bar-track"><div class="bar-fill" id="bar-armor" style="width:35%"></div></div></div>
+        </div>
+        <div class="map-frame">
+          <span id="minimap-label">RADAR</span>
+          <canvas id="minimap" width="210" height="210"></canvas>
         </div>
       </div>
-      <button id="splash-skip" class="splash-skip" type="button" aria-label="Saltar introducci?n">Saltar <span class="splash-skip-key">ENTER</span></button>
-    </div>
-    <div class="splash-foot">
-      <span>BUCARAMANGA, COLOMBIA</span>
-      <span class="splash-foot-sep">/</span>
-      <span>CASO ACTIVO</span>
-      <span class="splash-foot-sep">/</span>
-      <span id="splash-foot-build">BUILD v0.9</span>
-    </div>
-  </div>
 
-  <!-- Contenedor a pantalla completa: el canvas se ajusta a su tamaño real × DPR -->
-  <div id="game-container">
-    <canvas id="game-canvas" aria-label="Lienzo del juego Red Star" role="img"></canvas>
-  </div>
+      <div id="keys-hint">WASD mover · Shift correr · E interactuar · M mapa · T teléfono · ESC ajustes</div>
+      <div id="interact"></div>
 
-  <!-- HUD mínimo -->
-  <div id="hud" aria-live="polite">
-    <div class="hud-brand">
-      <span class="hud-title">RED <span class="accent-star">STAR</span></span>
-      <span class="hud-subtitle">DIB · Investigación</span>
-    </div>
-    <div class="hud-status">
-      <div class="hud-pills-row">
-        <div id="hud-zone" class="hud-pill hud-zone">Ciudad: Bucaramanga</div>
-        <div id="hud-money" class="hud-pill hud-money">$1,500</div>
-        <div id="hud-case" class="hud-pill hud-case">Caso 1 · 0/3 pistas</div>
+      <button id="btn-phone" title="Teléfono (T)">📱</button>
+      <div id="phone">
+        <div class="phone-notch">REDPHONE // DIB</div>
+        <div class="phone-screen">
+          <div class="phone-apps">
+            <button class="app-btn active" data-app="gps"><span class="ico">🧭</span>GPS DIB</button>
+            <button class="app-btn" data-app="case"><span class="ico">📁</span>Expediente</button>
+            <button class="app-btn" data-app="contacts"><span class="ico">📡</span>Contactos</button>
+            <button class="app-btn" data-app="quick"><span class="ico">⚡</span>Rápidos</button>
+          </div>
+          <div class="phone-content" id="phone-content"></div>
+        </div>
+        <div class="phone-footer">T cerrar · clic para navegar</div>
       </div>
-      <div id="hud-mode" class="hud-pill">Modo: Exploración</div>
-      <div id="hud-objective" class="hud-objective hidden"></div>
-      <div class="hud-actions">
-        <button id="btn-expediente" class="hud-audio-btn" type="button" title="Expediente del caso">Expediente <kbd>Tab</kbd></button>
-        <button id="btn-notebook" class="hud-audio-btn" type="button" title="Cuaderno de apuntes">Cuaderno <kbd>C</kbd></button>
-        <button id="btn-dib" class="hud-audio-btn" type="button" title="Base de datos del DIB">Base DIB <kbd>J</kbd></button>
-        <button id="btn-bigmap" class="hud-audio-btn" type="button" title="Mapa de la ciudad">Mapa <kbd>M</kbd></button>
-        <button id="btn-pause" class="hud-audio-btn" type="button" title="Pausa">Pausa <kbd>Esc</kbd></button>
-        <button id="btn-audio" class="hud-audio-btn" type="button" aria-pressed="true" title="Silenciar audio (U)">Audio: ON</button>
+
+      <div id="settings-modal">
+        <div class="glass">
+          <header>
+            <h2>AJUSTES // RED STAR</h2>
+            <button class="btn-x" id="settings-close">X</button>
+          </header>
+          <div class="body">
+            <div class="field"><label for="set-quality">Calidad gráfica</label>
+              <select id="set-quality">
+                <option value="low">Baja</option>
+                <option value="medium" selected>Media</option>
+                <option value="high">Alta</option>
+              </select>
+            </div>
+            <div class="small-note">Ajusta DPR, radio de chunks y niebla.</div>
+            <div class="field"><label for="set-sens">Sensibilidad cámara</label>
+              <input id="set-sens" type="range" min="0.2" max="2" step="0.05" value="1" />
+            </div>
+            <div class="field"><label for="set-volume">Volumen maestro</label>
+              <input id="set-volume" type="range" min="0" max="1" step="0.05" value="0.7" />
+            </div>
+            <div class="small-note">Audio preparado (Web Audio) — canal maestro.</div>
+          </div>
+          <div class="actions">
+            <button class="btn ghost" id="btn-reset-pos">Restablecer posición</button>
+            <button class="btn" id="settings-save">Guardar</button>
+          </div>
+        </div>
       </div>
-      <div class="hud-controls"><kbd>WASD</kbd> mover · <kbd>E</kbd> interactuar · <kbd>Q</kbd> observar · <kbd>L</kbd> linterna · <kbd>F</kbd>/<kbd>B</kbd> auto · <kbd>N</kbd> viaje rápido</div>
-    </div>
-  </div>
 
-  <!-- Aviso contextual inferior -->
-  <div id="hud-hint" class="hud-hint hidden" aria-live="polite"></div>
-
-  <!-- Minimapa en la esquina inferior derecha -->
-  <div id="minimap-wrap" class="minimap-wrap" aria-label="Minimapa de Bucaramanga">
-    <canvas id="minimap" width="232" height="232"></canvas>
-    <div id="minimap-label" class="minimap-label">BUCARAMANGA · 100%</div>
-  </div>
-
-  <!-- Plano de interior (estilo GTA San Andreas) al entrar en un edificio -->
-  <div id="interior-plan-wrap" class="interior-plan-wrap hidden" aria-label="Plano del interior">
-    <div id="interior-plan-label" class="interior-plan-label">PLANO · INTERIOR</div>
-    <canvas id="interior-plan-canvas" width="220" height="180"></canvas>
-    <div id="interior-plan-room" class="interior-plan-room">Salida ▼</div>
-  </div>
-
-  <!-- Viaje rápido (N) -->
-  <div id="fast-travel" class="fast-travel hidden" aria-hidden="true" role="dialog" aria-label="Viaje rápido">
-    <div class="fast-travel-panel">
-      <div class="fast-travel-header">
-        <span class="fast-travel-title">VIAJE RÁPIDO</span>
-        <span class="fast-travel-sub">N o Esc para cerrar</span>
+      <div id="map-modal">
+        <div id="map-card">
+          <div id="map-header">
+            <div class="left">
+              <h2>MAPA TÁCTICO — BUCARAMANGA</h2>
+              <div id="map-filters">
+                <label><input type="checkbox" data-filter="dib" checked /> DIB</label>
+                <label><input type="checkbox" data-filter="poi" checked /> POIs</label>
+                <label><input type="checkbox" data-filter="transport" checked /> Transporte</label>
+                <label><input type="checkbox" data-filter="park" checked /> Parques</label>
+              </div>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center;">
+              <span style="font-size:11px;color:#8fa6c4;">Zoom: rueda</span>
+              <button class="btn-x" id="map-close">Cerrar [M]</button>
+            </div>
+          </div>
+          <div id="map-body"><canvas id="map-canvas"></canvas></div>
+          <div id="map-footer">
+            <span>Datos: cityData.ts (rejilla + POIs)</span>
+            <span id="map-zoom-label">Zoom 1.0x</span>
+          </div>
+        </div>
       </div>
-      <div id="fast-travel-list" class="fast-travel-list"></div>
-    </div>
-  </div>
 
-  <!-- Vignette / overlay decorativo -->
-  <div id="screen-overlay" aria-hidden="true"></div>
-
-  <!-- Cinemática (bandas negras 21:9 + subtítulos typewriter) -->
-  <div id="cinematic" class="cinematic hidden" aria-hidden="true" role="dialog" aria-label="Cinemática">
-    <div class="cinematic-bar cinematic-bar-top"></div>
-    <div class="cinematic-stage">
-      <div id="cinematic-kicker" class="cinematic-kicker"></div>
-      <canvas id="cinematic-pose" class="cinematic-pose hidden" width="560" height="560" aria-hidden="true"></canvas>
-      <div id="cinematic-text" class="cinematic-text"></div>
-      <div class="cinematic-actions">
-        <button id="btn-cinematic-skip" class="menu-btn small" type="button">Saltar</button>
-        <button id="btn-cinematic-next" class="menu-btn small primary" type="button">Continuar</button>
-      </div>
-    </div>
-    <div class="cinematic-bar cinematic-bar-bottom"></div>
-  </div>
-
-  <!-- Caja de diálogo / interrogatorio -->
-  <div id="dialogue" class="dialogue hidden" aria-hidden="true" role="dialog" aria-label="Diálogo">
-    <canvas id="dialogue-portrait" class="dialogue-portrait" width="440" height="460" aria-hidden="true"></canvas>
-    <div class="dialogue-box glass">
-      <div class="dialogue-header">
-        <span id="dialogue-speaker" class="dialogue-speaker"></span>
-        <span id="dialogue-role" class="dialogue-role"></span>
-      </div>
-      <div id="dialogue-text" class="dialogue-text"></div>
-      <div id="dialogue-options" class="dialogue-options"></div>
-    </div>
-    <canvas id="dialogue-hero" class="dialogue-portrait hero" width="440" height="460" aria-hidden="true"></canvas>
-  </div>
-
-  <!-- Panel de Expediente (Tab) -->
-  <div id="expediente" class="expediente hidden" aria-hidden="true" role="dialog" aria-label="Expediente">
-    <div class="expediente-panel glass">
-      <div class="panel-header">
-        <span id="expediente-kicker" class="panel-kicker">DIB · EXPEDIENTE</span>
-        <h2 id="expediente-title">Expediente del caso</h2>
-      </div>
-      <div id="expediente-body" class="expediente-body"></div>
-      <div class="menu-buttons">
-        <button id="btn-expediente-close" class="menu-btn" type="button">Cerrar (Tab)</button>
+      <div id="dib-modal">
+        <header>
+          <h2>SEDE DIB — SALA DE INTELIGENCIA</h2>
+          <button class="btn-x" id="dib-close">X</button>
+        </header>
+        <div class="body">
+          <span class="tag">ACCESO AUTORIZADO // ANDRÉS</span>
+          <p style="margin:6px 0 8px;">Bienvenido, agente. El caso <strong>RS-01 "Operación Horizonte"</strong> está activo en el área metropolitana de Bucaramanga.</p>
+          <p style="margin:0 0 6px;color:#9fc5ff;">Pistas iniciales:</p>
+          <ul>
+            <li>Revisar movimiento sospechoso cerca del <strong>Estadio Américo Montanini</strong>.</li>
+            <li>Confirmar contacto en <strong>Parque García Rovira</strong>.</li>
+            <li>Vigilar ruta de la <strong>Estación Metrolínea</strong>.</li>
+          </ul>
+        </div>
+        <div class="actions">
+          <button class="btn ghost" id="dib-cancel">Salir</button>
+          <button class="btn" id="dib-accept">Aceptar misión</button>
+        </div>
       </div>
     </div>
-  </div>
-
-  <!-- Scripts (orden importante: config -> engine -> audio -> map -> story -> save -> sprites -> ui -> módulos -> main) -->
-  <script src="js/config.js"></script>
-  <script src="js/engine.js"></script>
-  <script src="js/audio.js"></script>
-  <script src="js/map.js"></script>
-  <script src="js/story.js"></script>
-  <script src="js/save.js"></script>
-  <script src="js/sprites.js"></script>
-  <script src="js/cityart.js"></script>
-  <script src="js/ui.js"></script>
-  <script src="js/guide.js"></script>
-  <script src="js/notebook.js"></script>
-  <script src="js/dib.js"></script>
-  <script src="js/pause.js"></script>
-  <script src="js/main.js"></script>
-</body>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
 </html>
